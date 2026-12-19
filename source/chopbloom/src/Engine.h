@@ -18,7 +18,6 @@ struct Loop
     std::shared_ptr<const juce::AudioBuffer<float>> audio;    // what plays: original stretched and/or shifted
     double sourceRate = 44100.0;
     juce::String name, path;
-    int demoId = -1;
     std::vector<int> slices; // start samples in the original, ascending, first is 0
     double bpm = 120.0;
     int beats = 8;

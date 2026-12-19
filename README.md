@@ -46,7 +46,7 @@ A sample slicer instrument for macOS (AU, VST3 + desktop app) by Hotwheelz Audio
 
 ![ChopBloom](docs/ChopBloom_UI.png)
 
-- **Up to 4 loops.** Drop WAV, AIFF, FLAC or MP3 files on the window, or pick one of 12 built-in loops (synthesized in code). Loops are capped at 60 seconds.
+- **Up to 4 of your own loops.** Drop WAV, AIFF, FLAC or MP3 files on the window or a loop tab, or use the tab's **...** menu. No loops come with it. Loops are capped at 60 seconds.
 - **Slicing:** Transient (cuts at hits), Loudness (cuts where the sound swells back up), Grid (1/4 to 1/32 of the detected tempo) or Equal (2 to 64 slices). Drag markers to move them, double-click to add one, right-click to remove one. A loop whose markers you've edited is tagged **Edited**, and slicing changes leave it alone; **Re-slice this loop** in its tab menu goes back to automatic markers.
 - **Tempo.** Each loop's tempo comes from a number followed by "bpm" in the file name, otherwise from its length; fix it with **Set loop tempo**, **Double** or **Half** in the tab menu. Loops are time-stretched to the song tempo (the DAW's, or the PLAY tempo in the desktop app) with their pitch kept, in the background, using [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) (MIT, vendored in `source/third_party/signalsmith`). Stretching is limited to 2x faster or slower and the tab shows `!` when that limit is hit. Turn off **Stretch to song tempo** per loop to keep it as recorded.
 - **Key.** **Key Match** shifts loops to the key of the first loop that has one, without changing their speed; drum loops are left alone. Each loop's tab menu can set its key by hand and add your own shift of up to ±12 semitones. The tab shows the change, for example `Gm → Fm −2`.
@@ -55,7 +55,7 @@ A sample slicer instrument for macOS (AU, VST3 + desktop app) by Hotwheelz Audio
 - **Two effect buses:** Crush (bits, sample rate, tone, level) and Space (tempo-synced ping-pong delay into a reverb).
 - **MIDI keys:** C1 plays slice 1 of loop 1, and the following keys play the rest in order, across loops.
 - **Drag to DAW:** drag the handle onto a track to drop 1, 2, 4 or 8 bars as a 24-bit WAV, effects and tails included. A copy is kept in `~/Music/ChopBloom Renders`. **Save WAV** does the same and shows the file in Finder.
-- **Presets:** 20 factory presets plus user presets (`.cbpreset`, saved in `~/Library/Application Support/Hotwheelz Audio/ChopBloom/Presets`). Projects and user presets keep your own audio inside them (lossless FLAC), so moving or deleting the original file doesn't break them.
+- **Presets:** 20 factory presets plus user presets (`.cbpreset`, saved in `~/Library/Application Support/Hotwheelz Audio/ChopBloom/Presets`). Presets hold slicing, feel, effects and step settings only and apply them to whatever loops are loaded; they never load audio. Your DAW project keeps your loops inside it (lossless FLAC), so moving or deleting the original files doesn't break it.
 - In a DAW the pattern follows the transport and tempo. In the desktop app, use **PLAY** and the tempo box.
 
-Source is in `source/chopbloom/`, tests in `source/chopbloom/tests/` (`ChopBloomTests [snapshotDir]`), the icon generator is `source/tools/make_chop_icon.py`, and `source/installer/macos/build_pkg.sh <artefacts> <version> <out> ChopBloom` builds its installer.
+Source is in `source/chopbloom/`, tests in `source/chopbloom/tests/` (`ChopBloomTests [snapshotDir]`; `TestLoops.h` synthesizes test audio for the test runner only), the icon generator is `source/tools/make_chop_icon.py`, and `source/installer/macos/build_pkg.sh <artefacts> <version> <out> ChopBloom` builds its installer.

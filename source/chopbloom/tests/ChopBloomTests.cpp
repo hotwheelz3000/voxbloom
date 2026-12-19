@@ -4,7 +4,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "../src/ChopProcessor.h"
 #include "../src/ChopEditor.h"
-#include "../src/DemoLoops.h"
+#include "TestLoops.h"
 #include <iostream>
 
 static int failures = 0, checks = 0;
@@ -83,18 +83,40 @@ static juce::File writeWav (const juce::AudioBuffer<float>& b, double fs, const 
     return f;
 }
 
+// Loads synthetic test loops as files, the way a user would.
+static void loadTestLoops (ChopBloomProcessor& p, std::initializer_list<int> ids)
+{
+    int slot = 0;
+    for (int id : ids)
+    {
+        const auto name = juce::String (cb::demo::loops[id].name) + " " + juce::String ((int) cb::demo::loops[id].bpm) + " bpm.wav";
+        auto f = writeWav (cb::demo::make (id), cb::demo::rate, name);
+        p.loadFile (slot++, f);
+        f.deleteFile();
+    }
+}
+
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
     const double fs = 48000.0;
 
     { // 1
-        std::cout << "[1] every factory preset loads and plays\n";
+        std::cout << "[1] ChopBloom starts empty; every factory preset plays your loops and never adds audio\n";
+        {
+            ChopBloomProcessor fresh;
+            CHECK (fresh.getLoops()->isEmpty(), "no loops built in");
+            for (int i = 0; i < cb::numFactoryPresets; ++i) fresh.setCurrentProgram (i);
+            CHECK (fresh.getLoops()->isEmpty(), "presets don't load audio");
+        }
         for (int i = 0; i < cb::numFactoryPresets; ++i)
         {
             ChopBloomProcessor p;
             p.prepareToPlay (fs, 512);
+            loadTestLoops (p, { 0, 4 });
+            const auto before = p.getLoops()->loops[0]->original;
             p.setCurrentProgram (i);
+            CHECK (p.getLoops()->loops[0]->original == before && ! p.getLoops()->loops[2], juce::String ("keeps your loops: ") + cb::factoryPresets[i].name);
             setParam (p, CbID::play, 1);
             juce::AudioBuffer<float> b (2, (int) fs * 3);
             run (p, b, 512);
@@ -102,7 +124,7 @@ int main (int argc, char** argv)
             const float pk = b.getMagnitude (0, b.getNumSamples());
             CHECK (allFinite (b), juce::String ("finite: ") + cb::factoryPresets[i].name);
             CHECK (pk < 1.0f, juce::String ("under 0 dBFS: ") + cb::factoryPresets[i].name);
-            CHECK (empty || pk > 0.02f, juce::String ("makes sound: ") + cb::factoryPresets[i].name);
+            CHECK (! empty && pk > 0.02f, juce::String ("makes sound: ") + cb::factoryPresets[i].name);
         }
     }
 
@@ -195,7 +217,7 @@ int main (int argc, char** argv)
         std::cout << "[5] MIDI keys play slices\n";
         ChopBloomProcessor p;
         p.prepareToPlay (fs, 512);
-        p.setCurrentProgram (0);
+        loadTestLoops (p, { 0 });
         setParam (p, CbID::play, 0);
         juce::MidiBuffer m;
         m.addEvent (juce::MidiMessage::noteOn (1, cb::firstNote, (juce::uint8) 120), 1000);
@@ -210,6 +232,7 @@ int main (int argc, char** argv)
     { // 6
         std::cout << "[6] shuffle keeps locked steps, split keeps references\n";
         ChopBloomProcessor p;
+        loadTestLoops (p, { 0, 2, 4, 6 });
         p.setCurrentProgram (13);
         auto before = p.getPattern();
         before.steps[3].locked = true; before.steps[3].slice = 1; before.steps[3].loop = 0;
@@ -236,7 +259,7 @@ int main (int argc, char** argv)
         a.setCurrentProgram (cb::numFactoryPresets - 1);
         auto f = writeWav (clicks (fs, 8), fs, "chopbloom_8clicks.wav");
         CHECK (a.loadFile (1, f).isEmpty(), "load");
-        a.loadDemo (0, 2);
+        loadTestLoops (a, { 2 }); // slot 0
         auto pat = a.getPattern(); pat.steps[2].bus = 2; pat.steps[2].pitch = 5; pat.steps[2].loop = 1; pat.steps[2].slice = 3; a.setPattern (pat);
         setParam (a, CbID::swing, 0.4f);
         auto markers = a.getLoops()->loops[1]->slices;
@@ -249,7 +272,7 @@ int main (int argc, char** argv)
         const auto l = b.getLoops()->loops[1];
         CHECK (l != nullptr && l->length() == a.getLoops()->loops[1]->length(), "user audio restored from the project");
         CHECK (l != nullptr && l->slices == a.getLoops()->loops[1]->slices, "hand-moved markers restored");
-        CHECK (b.getLoops()->loops[0] && b.getLoops()->loops[0]->demoId == 2, "built-in loop restored");
+        CHECK (b.getLoops()->loops[0] && b.getLoops()->loops[0]->length() == a.getLoops()->loops[0]->length(), "second loop restored");
         const auto s = b.getPattern().steps[2];
         CHECK (s.bus == 2 && s.pitch == 5 && s.loop == 1 && s.slice == 3, "step restored");
         CHECK (std::abs (b.apvts.getRawParameterValue (CbID::swing)->load() - 0.4f) < 0.01f, "swing restored");
@@ -257,14 +280,20 @@ int main (int argc, char** argv)
 
     { // 8
         std::cout << "[8] user presets\n";
-        ChopBloomProcessor p; p.setCurrentProgram (6);
+        ChopBloomProcessor p; loadTestLoops (p, { 5, 7 }); p.setCurrentProgram (6);
+        setParam (p, CbID::swing, 0.33f);
+        auto pp = p.getPattern(); pp.steps[7].bus = 2; pp.steps[7].ratchet = 3; p.setPattern (pp);
         const auto name = "zz ChopBloom Test " + juce::String (juce::Random::getSystemRandom().nextInt (100000));
         CHECK (p.saveUserPreset (name), "save");
-        ChopBloomProcessor q;
         auto file = ChopBloomProcessor::getUserPresetFolder().getChildFile (name + ".cbpreset");
+        CHECK (file.loadFileAsString().length() < 20000 && ! file.loadFileAsString().contains ("audio="), "preset file holds no audio");
+        ChopBloomProcessor q;
+        loadTestLoops (q, { 0 });
+        const auto mine = q.getLoops()->loops[0]->original;
         CHECK (q.loadUserPreset (file), "load");
-        CHECK (q.getLoops()->loops[0] && q.getLoops()->loops[0]->demoId == cb::factoryPresets[6].loops[0], "loops come back");
-        CHECK (q.getPattern().steps[7].slice == p.getPattern().steps[7].slice, "pattern comes back");
+        CHECK (q.getLoops()->loops[0]->original == mine && ! q.getLoops()->loops[1], "your loops stay loaded");
+        CHECK (std::abs (q.apvts.getRawParameterValue (CbID::swing)->load() - 0.33f) < 0.01f, "settings come back");
+        CHECK (q.getPattern().steps[7].bus == 2 && q.getPattern().steps[7].ratchet == 3, "steps come back");
         file.deleteFile();
     }
 
@@ -272,6 +301,7 @@ int main (int argc, char** argv)
         std::cout << "[9] render for drag-to-DAW\n";
         ChopBloomProcessor p;
         p.prepareToPlay (fs, 512);
+        loadTestLoops (p, { 2, 5 });
         p.setCurrentProgram (3);
         setParam (p, CbID::bpm, 120);
         juce::String problem;
@@ -298,7 +328,7 @@ int main (int argc, char** argv)
     { // 10
         std::cout << "[10] slicing changes from the host redo the markers\n";
         ChopBloomProcessor p;
-        p.setCurrentProgram (0);
+        loadTestLoops (p, { 0 });
         setParam (p, CbID::sliceMode, cb::count);
         setParam (p, CbID::count, 5);
         juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
@@ -355,6 +385,7 @@ int main (int argc, char** argv)
     { // 13
         std::cout << "[13] hand-moved markers survive slicing changes\n";
         ChopBloomProcessor p;
+        loadTestLoops (p, { 0, 2, 4, 6 });
         p.setCurrentProgram (13);
         auto edited = p.getLoops()->loops[0]->slices;
         edited.push_back (777);
@@ -384,7 +415,10 @@ int main (int argc, char** argv)
         std::cout << "[11] editor snapshots\n";
         juce::File dir (juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]));
         dir.createDirectory();
-        ChopBloomProcessor p; p.prepareToPlay (fs, 512); p.setCurrentProgram (13);
+        ChopBloomProcessor p; p.prepareToPlay (fs, 512);
+        loadTestLoops (p, { 0, 2, 4, 6 });
+        p.setCurrentProgram (13);
+        p.waitForRenders (20000);
         setParam (p, CbID::play, 1);
         juce::AudioBuffer<float> b (2, 30000); run (p, b, 512);
         for (int w : { 1180, 1600, 820 })

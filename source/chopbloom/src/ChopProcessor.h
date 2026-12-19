@@ -67,7 +67,6 @@ public:
     // ---------------- loops (message thread)
     std::shared_ptr<const cb::LoopSet> getLoops() const { return std::atomic_load (&loopSet); }
     juce::String loadFile (int slot, const juce::File&); // empty on success, otherwise the problem
-    void loadDemo (int slot, int demoId);
     void clearSlot (int slot);
     juce::StringArray reslice();            // returns the names of hand-edited loops it left alone
     void resliceLoop (int slot);            // back to automatic markers for one loop
@@ -101,6 +100,7 @@ public:
     bool saveUserPreset (const juce::String& name);
     bool loadUserPreset (const juce::File&);
     juce::String currentPresetName { "Fresh Chop" };
+    void applyPatternLayout (const cb::FactoryPreset&);
 
     // ---------------- export
     juce::File renderToFile (int bars, juce::String& problem);
@@ -123,7 +123,6 @@ private:
     void publish (std::shared_ptr<cb::LoopSet> set);
     void sliceLoop (cb::Loop&) const;
     std::shared_ptr<cb::Loop> makeLoop (juce::AudioBuffer<float> audio, double rate, const juce::String& name) const;
-    std::shared_ptr<cb::Loop> makeDemoLoop (int demoId) const;
     void changeLoop (int slot, const std::function<void (cb::Loop&)>& change);
     void timerCallback() override;
     void requestRenders();
@@ -158,8 +157,8 @@ private:
     int stableTicks = 0;
     void clampPattern (cb::Pattern&, const cb::LoopSet&) const;
     cb::Params currentParams() const;
-    juce::ValueTree captureState (bool includeAudio);
-    void restoreState (const juce::ValueTree&);
+    juce::ValueTree captureState (bool includeLoops);
+    void restoreState (const juce::ValueTree&, bool includeLoops);
 
     std::shared_ptr<const cb::LoopSet> loopSet;
     std::vector<std::shared_ptr<const cb::LoopSet>> graveyard;

@@ -1,6 +1,5 @@
 // ChopBloom - editor implementation
 #include "ChopEditor.h"
-#include "DemoLoops.h"
 
 using namespace vbui;
 
@@ -160,7 +159,7 @@ void WaveView::paint (juce::Graphics& g)
         g.drawRoundedRectangle (r.reduced (1), 12.0f, 1.0f);
         g.setColour (Pal::dimText);
         g.setFont (font (16.0f, false));
-        g.drawText ("Drop a WAV, AIFF, FLAC or MP3 here, or use the menu on the loop tab for a built-in loop",
+        g.drawText ("Drop a loop here: WAV, AIFF, FLAC or MP3. Or use the ... menu on a loop tab.",
                     getLocalBounds(), Justification::centred);
         return;
     }
@@ -613,7 +612,7 @@ EditorContent::EditorContent (ChopBloomProcessor& p)
     prevPreset.onClick = [this] { proc.applyFactoryPreset ((proc.getCurrentProgram() + cb::numFactoryPresets - 1) % cb::numFactoryPresets); selectStep (0); };
     nextPreset.onClick = [this] { proc.applyFactoryPreset ((proc.getCurrentProgram() + 1) % cb::numFactoryPresets); selectStep (0); };
     savePreset.onClick = [this] {
-        auto* w = new juce::AlertWindow ("Save preset", "Name your preset. Loops you loaded are saved inside it.", juce::MessageBoxIconType::NoIcon);
+        auto* w = new juce::AlertWindow ("Save preset", "Name your preset. It saves the slicing, feel, effects and steps, not the loops.", juce::MessageBoxIconType::NoIcon);
         w->addTextEditor ("name", proc.currentPresetName);
         w->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
         w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
@@ -809,14 +808,10 @@ void EditorContent::selectStep (int i)
 
 void EditorContent::openSlotMenu (int slot)
 {
-    juce::PopupMenu demos;
-    for (int i = 0; i < cb::demo::count; ++i)
-        demos.addItem (100 + i, juce::String (cb::demo::loops[i].name) + "  (" + juce::String ((int) cb::demo::loops[i].bpm) + " BPM)");
     const auto l = proc.getLoops()->loops[(size_t) slot];
     juce::PopupMenu m;
     m.addSectionHeader ("LOOP " + juce::String (slot + 1));
     m.addItem (1, "Load audio file...");
-    m.addSubMenu ("Built-in loops", demos);
     if (l)
     {
         m.addSeparator();
@@ -868,7 +863,6 @@ void EditorContent::openSlotMenu (int slot)
         else if (r == 17) proc.resliceLoop (slot);
         else if (r == 300) proc.setKeyOverride (slot, -1);
         else if (r >= 400 && r < 424) proc.setKeyOverride (slot, r - 400);
-        else if (r >= 100) { proc.loadDemo (slot, r - 100); selectSlot (slot); }
     });
 }
 

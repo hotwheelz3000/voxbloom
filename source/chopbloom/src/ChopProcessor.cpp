@@ -1,7 +1,6 @@
 // ChopBloom - audio processor implementation
 #include "ChopProcessor.h"
 #include "ChopEditor.h"
-#include "DemoLoops.h"
 #include <mutex>
 #include "../../third_party/signalsmith/signalsmith-stretch.h"
 
@@ -167,35 +166,6 @@ std::shared_ptr<cb::Loop> ChopBloomProcessor::makeLoop (juce::AudioBuffer<float>
     return l;
 }
 
-// Built-in loops are synthesized and analysed once per session, then shared.
-std::shared_ptr<cb::Loop> ChopBloomProcessor::makeDemoLoop (int demoId) const
-{
-    static std::mutex lock;
-    static std::array<std::shared_ptr<const cb::Loop>, cb::demo::count> prototypes;
-    demoId = juce::jlimit (0, cb::demo::count - 1, demoId);
-    std::shared_ptr<const cb::Loop> proto;
-    {
-        const std::lock_guard<std::mutex> guard (lock);
-        if (! prototypes[(size_t) demoId])
-        {
-            auto l = std::make_shared<cb::Loop>();
-            l->original = std::make_shared<const juce::AudioBuffer<float>> (cb::demo::make (demoId));
-            l->audio = l->original;
-            l->sourceRate = cb::demo::rate;
-            l->name = cb::demo::loops[demoId].name;
-            l->demoId = demoId;
-            l->bpm = cb::demo::loops[demoId].bpm;
-            l->beats = cb::demo::loops[demoId].bars * 4;
-            cb::analysis::detectKey (*l);
-            prototypes[(size_t) demoId] = l;
-        }
-        proto = prototypes[(size_t) demoId];
-    }
-    auto l = std::make_shared<cb::Loop> (*proto);
-    sliceLoop (*l);
-    return l;
-}
-
 void ChopBloomProcessor::publish (std::shared_ptr<cb::LoopSet> set)
 {
     cb::analysis::matchKeys (*set, apvts.getRawParameterValue (CbID::keyMatch)->load() > 0.5f);
@@ -241,14 +211,6 @@ juce::String ChopBloomProcessor::loadFile (int slot, const juce::File& file)
     publish (set);
     if (reader->lengthInSamples > maxLen) return "Loaded the first 60 seconds of " + file.getFileName() + ".";
     return {};
-}
-
-void ChopBloomProcessor::loadDemo (int slot, int demoId)
-{
-    auto loop = makeDemoLoop (demoId);
-    auto set = std::make_shared<cb::LoopSet> (*getLoops());
-    set->loops[(size_t) juce::jlimit (0, cb::maxLoops - 1, slot)] = loop;
-    publish (set);
 }
 
 void ChopBloomProcessor::clearSlot (int slot)
@@ -625,27 +587,40 @@ void ChopBloomProcessor::applyFactoryPreset (int index)
     set (CbID::delayDiv, (float) f.delayDiv); set (CbID::feedback, f.feedback); set (CbID::verb, f.verb);
     set (CbID::spaceLevel, (float) f.spaceLevel);
 
-    auto loops = std::make_shared<cb::LoopSet>();
-    for (int i = 0; i < cb::maxLoops; ++i)
+    currentProgram = index;
+    currentPresetName = f.name;
+    --ignoreSliceChanges;
+    sliceChanged = keyChanged = false;
+    cancelPendingUpdate();
+    if (! getLoops()->isEmpty())
     {
-        if (f.loops[i] < 0) continue;
-        loops->loops[(size_t) i] = makeDemoLoop (f.loops[i]);
+        const auto skipped = reslice();
+        if (! skipped.isEmpty())
+        {
+            sliceNotice = "Kept your markers on " + skipped.joinIntoString (", ") + ". Use its tab menu to re-slice it.";
+            ++sliceNoticeVersion;
+        }
     }
-    publish (loops);
+    applyPatternLayout (f);
+}
 
-    // the preset's pattern: in order, then a seeded shuffle, then bus routing
+// The preset's step layout on whatever loops are loaded: in order or a seeded shuffle, then bus routing.
+void ChopBloomProcessor::applyPatternLayout (const cb::FactoryPreset& f)
+{
+    const auto loops = getLoops();
     cb::Pattern p;
     const int total = loops->totalSlices();
     juce::Random rng ((juce::int64) f.seed);
     p.seed = f.seed;
+    const bool ordered = &f == &cb::factoryPresets[0] || &f == &cb::factoryPresets[cb::numFactoryPresets - 1];
     for (int i = 0; i < cb::maxSteps; ++i)
     {
         auto& s = p.steps[(size_t) i];
-        if (total == 0) break;
-        if (index == 0) loops->locate (i % total, s.loop, s.slice);
-        else
+        if (total > 0 && ordered) loops->locate (i % total, s.loop, s.slice);
+        else if (total > 0) loops->locate (rng.nextInt (total), s.loop, s.slice);
+        else s.slice = i;
+        if (! ordered)
         {
-            loops->locate (rng.nextInt (total), s.loop, s.slice);
             s.on = i % 4 == 0 || rng.nextFloat() > 0.12f;
             const float r = rng.nextFloat();
             s.ratchet = r < 0.03f ? 3 : r < 0.12f ? 2 : 1;
@@ -655,11 +630,6 @@ void ChopBloomProcessor::applyFactoryPreset (int index)
         if (f.spaceEvery > 0 && i % f.spaceEvery == f.spaceEvery - 1) s.bus = 2;
     }
     setPattern (p);
-    currentProgram = index;
-    currentPresetName = f.name;
-    selectedSlot = 0;
-    --ignoreSliceChanges;
-    sliceChanged = keyChanged = false;
 }
 
 juce::File ChopBloomProcessor::getUserPresetFolder()
@@ -681,7 +651,7 @@ bool ChopBloomProcessor::saveUserPreset (const juce::String& name)
 {
     const auto clean = juce::File::createLegalFileName (name.trim());
     if (clean.isEmpty()) return false;
-    auto s = captureState (true);
+    auto s = captureState (false); // sound settings and steps; your loops stay in the project
     s.setProperty ("presetName", clean, nullptr);
     auto xml = s.createXml();
     if (! xml || ! xml->writeTo (getUserPresetFolder().getChildFile (clean + ".cbpreset"))) return false;
@@ -695,13 +665,13 @@ bool ChopBloomProcessor::loadUserPreset (const juce::File& file)
     if (! xml) return false;
     auto s = juce::ValueTree::fromXml (*xml);
     if (! s.hasType ("ChopBloomState")) return false;
-    restoreState (s);
+    restoreState (s, false);
     currentPresetName = file.getFileNameWithoutExtension();
     return true;
 }
 
 // =================================================================== state
-juce::ValueTree ChopBloomProcessor::captureState (bool includeAudio)
+juce::ValueTree ChopBloomProcessor::captureState (bool includeLoops)
 {
     juce::ValueTree s ("ChopBloomState");
     s.setProperty ("version", 1, nullptr);
@@ -724,6 +694,7 @@ juce::ValueTree ChopBloomProcessor::captureState (bool includeAudio)
     }
     s.appendChild (pt, nullptr);
 
+    if (! includeLoops) return s;
     juce::ValueTree lt ("Loops");
     const auto loops = getLoops();
     for (int i = 0; i < cb::maxLoops; ++i)
@@ -734,7 +705,6 @@ juce::ValueTree ChopBloomProcessor::captureState (bool includeAudio)
         x.setProperty ("slot", i, nullptr);
         x.setProperty ("name", l->name, nullptr);
         x.setProperty ("path", l->path, nullptr);
-        x.setProperty ("demo", l->demoId, nullptr);
         x.setProperty ("bpm", l->bpm, nullptr);
         x.setProperty ("beats", l->beats, nullptr);
         x.setProperty ("key", l->key, nullptr);
@@ -746,7 +716,7 @@ juce::ValueTree ChopBloomProcessor::captureState (bool includeAudio)
         juce::StringArray starts;
         for (int st : l->slices) starts.add (juce::String (st));
         x.setProperty ("slices", starts.joinIntoString (","), nullptr);
-        if (includeAudio && l->demoId < 0 && l->original)
+        if (l->original)
         {
             // keep the user's audio with the project, compressed losslessly
             juce::MemoryBlock mb;
@@ -768,7 +738,7 @@ juce::ValueTree ChopBloomProcessor::captureState (bool includeAudio)
     return s;
 }
 
-void ChopBloomProcessor::restoreState (const juce::ValueTree& s)
+void ChopBloomProcessor::restoreState (const juce::ValueTree& s, bool includeLoops)
 {
     ++ignoreSliceChanges;
     const auto params = s.getChildWithName (apvts.state.getType());
@@ -776,16 +746,12 @@ void ChopBloomProcessor::restoreState (const juce::ValueTree& s)
     dragBars = juce::jlimit (1, 8, (int) s.getProperty ("dragBars", 2));
 
     auto set = std::make_shared<cb::LoopSet>();
-    for (const auto& x : s.getChildWithName ("Loops"))
+    if (! includeLoops) set = std::make_shared<cb::LoopSet> (*getLoops());
+    for (const auto& x : includeLoops ? s.getChildWithName ("Loops") : juce::ValueTree())
     {
         const int slot = juce::jlimit (0, cb::maxLoops - 1, (int) x.getProperty ("slot"));
-        const int demo = x.getProperty ("demo", -1);
         std::shared_ptr<cb::Loop> l;
-        if (demo >= 0 && demo < cb::demo::count)
-        {
-            l = makeDemoLoop (demo);
-        }
-        else if (auto* mb = x.getProperty ("audio").getBinaryData(); mb != nullptr && mb->getSize() > 0)
+        if (auto* mb = x.getProperty ("audio").getBinaryData(); mb != nullptr && mb->getSize() > 0)
         {
             juce::FlacAudioFormat flac;
             std::unique_ptr<juce::AudioFormatReader> r (flac.createReaderFor (new juce::MemoryInputStream (*mb, false), true));
@@ -823,7 +789,13 @@ void ChopBloomProcessor::restoreState (const juce::ValueTree& s)
         if (! starts.empty() && starts.front() == 0 && starts.back() < l->length()) l->slices = starts;
         set->loops[(size_t) slot] = l;
     }
-    publish (set);
+    if (includeLoops) publish (set);
+    else if (! set->isEmpty())
+    {
+        // a settings-only preset brings its slicing settings to the loaded loops
+        cancelPendingUpdate();
+        reslice();
+    }
 
     cb::Pattern p;
     const auto pt = s.getChildWithName ("Pattern");
@@ -861,7 +833,7 @@ void ChopBloomProcessor::setStateInformation (const void* data, int size)
     {
         auto s = juce::ValueTree::fromXml (*xml);
         if (! s.hasType ("ChopBloomState")) return;
-        restoreState (s);
+        restoreState (s, true);
         editorWidth = juce::jlimit (800, 2400, (int) s.getProperty ("editorW", 1180));
         currentProgram = juce::jlimit (0, cb::numFactoryPresets - 1, (int) s.getProperty ("program", 0));
     }

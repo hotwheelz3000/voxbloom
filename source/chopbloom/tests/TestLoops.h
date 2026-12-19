@@ -1,4 +1,4 @@
-// ChopBloom - built-in loops, synthesized in code (no third-party samples)
+// ChopBloom tests - synthetic loops used only by the test runner (not shipped in the plugin)
 #pragma once
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <cmath>
