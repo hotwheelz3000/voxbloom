@@ -34,7 +34,8 @@ namespace CbID
 
 class ChopBloomProcessor : public juce::AudioProcessor,
                            private juce::AudioProcessorValueTreeState::Listener,
-                           private juce::AsyncUpdater
+                           private juce::AsyncUpdater,
+                           private juce::Timer
 {
 public:
     ChopBloomProcessor();
@@ -68,8 +69,18 @@ public:
     juce::String loadFile (int slot, const juce::File&); // empty on success, otherwise the problem
     void loadDemo (int slot, int demoId);
     void clearSlot (int slot);
-    void reslice();
+    juce::StringArray reslice();            // returns the names of hand-edited loops it left alone
+    void resliceLoop (int slot);            // back to automatic markers for one loop
     void setMarkers (int slot, std::vector<int> starts);
+    void setStretch (int slot, bool on);
+    void setKeyOverride (int slot, int key); // -1 auto, 0..11 major, 12..23 minor
+    void setUserShift (int slot, int semitones);
+    void setLoopBpm (int slot, double bpm);
+    double targetBpm() const;
+    bool waitForRenders (int timeoutMs);     // message thread: finish pending stretches now
+    bool rendersPending() const;
+    juce::String sliceNotice;                // set when a slicing change skipped edited loops
+    std::atomic<int> sliceNoticeVersion { 0 };
     void splitSlice (int slot, int slice);
     void audition (int loop, int slice);
     juce::AudioFormatManager formats;
@@ -113,6 +124,38 @@ private:
     void sliceLoop (cb::Loop&) const;
     std::shared_ptr<cb::Loop> makeLoop (juce::AudioBuffer<float> audio, double rate, const juce::String& name) const;
     std::shared_ptr<cb::Loop> makeDemoLoop (int demoId) const;
+    void changeLoop (int slot, const std::function<void (cb::Loop&)>& change);
+    void timerCallback() override;
+    void requestRenders();
+    void collectRenders();
+
+    struct RenderJob
+    {
+        int slot = 0;
+        std::shared_ptr<const juce::AudioBuffer<float>> original;
+        double rate = 44100, ratio = 1;
+        float shift = 0;
+        std::shared_ptr<const juce::AudioBuffer<float>> result;
+    };
+    class RenderThread : public juce::Thread
+    {
+    public:
+        RenderThread() : juce::Thread ("ChopBloom stretch") {}
+        void run() override;
+        void add (RenderJob);
+        std::vector<RenderJob> takeResults();
+        bool busy() const;
+    private:
+        mutable std::mutex lock;
+        std::vector<RenderJob> queue, done;
+        std::atomic<bool> working { false };
+        juce::WaitableEvent wake;
+    };
+    RenderThread renderer;
+    std::array<std::pair<double, float>, cb::maxLoops> requested {};
+    std::array<const void*, cb::maxLoops> requestedFor {};
+    double lastTarget = 0, pendingTarget = 0;
+    int stableTicks = 0;
     void clampPattern (cb::Pattern&, const cb::LoopSet&) const;
     cb::Params currentParams() const;
     juce::ValueTree captureState (bool includeAudio);

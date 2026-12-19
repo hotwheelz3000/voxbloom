@@ -52,6 +52,25 @@ static juce::AudioBuffer<float> clicks (double fs, int hits)
     return b;
 }
 
+static juce::AudioBuffer<float> sine (double fs, double hz, double secs)
+{
+    juce::AudioBuffer<float> b (2, (int) (fs * secs));
+    for (int i = 0; i < b.getNumSamples(); ++i)
+    {
+        const float v = 0.5f * (float) std::sin (2.0 * cb::kPi * hz * i / fs);
+        b.setSample (0, i, v); b.setSample (1, i, v);
+    }
+    return b;
+}
+
+static double frequency (const juce::AudioBuffer<float>& b, double fs)
+{
+    const int a = b.getNumSamples() / 4, e = b.getNumSamples() * 3 / 4;
+    int crossings = 0;
+    for (int i = a + 1; i < e; ++i) if ((b.getSample (0, i - 1) < 0) != (b.getSample (0, i) < 0)) ++crossings;
+    return crossings / 2.0 / ((e - a) / fs);
+}
+
 static juce::File writeWav (const juce::AudioBuffer<float>& b, double fs, const juce::String& name)
 {
     auto f = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile (name);
@@ -107,19 +126,19 @@ int main (int argc, char** argv)
 
     { // 3
         std::cout << "[3] tempo and key detection\n";
-        cb::Loop keys; keys.audio = std::make_shared<juce::AudioBuffer<float>> (cb::demo::make (4)); keys.sourceRate = cb::demo::rate; keys.name = "Velvet Keys";
+        cb::Loop keys; keys.original = keys.audio = std::make_shared<juce::AudioBuffer<float>> (cb::demo::make (4)); keys.sourceRate = cb::demo::rate; keys.name = "Velvet Keys";
         cb::analysis::guessTempo (keys); cb::analysis::detectKey (keys);
         std::cout << "    keys loop: " << keys.bpm << " BPM, " << cb::analysis::keyName (keys.key, keys.minor) << "\n";
         CHECK (std::abs (keys.bpm - 85.0) < 0.5, "keys tempo from length");
         CHECK ((keys.key == 5 && keys.minor) || (keys.key == 8 && ! keys.minor), "keys in F minor (or relative Ab)");
-        cb::Loop drums; drums.audio = std::make_shared<juce::AudioBuffer<float>> (cb::demo::make (0)); drums.sourceRate = cb::demo::rate;
+        cb::Loop drums; drums.original = drums.audio = std::make_shared<juce::AudioBuffer<float>> (cb::demo::make (0)); drums.sourceRate = cb::demo::rate;
         cb::analysis::detectKey (drums);
         CHECK (drums.key == -1, "drum loop has no key");
-        cb::Loop named; named.audio = drums.audio; named.sourceRate = 44100; named.name = "my loop 93 bpm";
+        cb::Loop named; named.original = named.audio = drums.audio; named.sourceRate = 44100; named.name = "my loop 93 bpm";
         cb::analysis::guessTempo (named);
         CHECK (std::abs (named.bpm - 93) < 0.01 && named.bpmFromName, "bpm from the file name");
         cb::LoopSet set;
-        auto pad = std::make_shared<cb::Loop>(); pad->audio = std::make_shared<juce::AudioBuffer<float>> (cb::demo::make (7)); pad->sourceRate = cb::demo::rate;
+        auto pad = std::make_shared<cb::Loop>(); pad->original = pad->audio = std::make_shared<juce::AudioBuffer<float>> (cb::demo::make (7)); pad->sourceRate = cb::demo::rate;
         cb::analysis::detectKey (*pad);
         std::cout << "    pad loop: " << cb::analysis::keyName (pad->key, pad->minor) << "\n";
         set.loops[0] = std::make_shared<cb::Loop> (keys); set.loops[1] = pad;
@@ -284,6 +303,80 @@ int main (int argc, char** argv)
         setParam (p, CbID::count, 5);
         juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
         CHECK (p.getLoops()->loops[0]->numSlices() == 5, "equal mode, 5 slices");
+    }
+
+
+    { // 12
+        std::cout << "[12] loops stretch to the song tempo and keep their pitch\n";
+        ChopBloomProcessor p;
+        p.setCurrentProgram (cb::numFactoryPresets - 1);
+        setParam (p, CbID::bpm, 120);
+        auto f = writeWav (sine (fs, 440, 4.0), fs, "chopbloom tone 60 bpm.wav");
+        CHECK (p.loadFile (0, f).isEmpty(), "load");
+        CHECK (p.waitForRenders (20000), "render finished");
+        auto l = p.getLoops()->loops[0];
+        std::cout << "    loop " << l->bpm << " BPM -> 120: " << l->length() << " -> " << l->playLength() << " samples\n";
+        CHECK (std::abs (l->playLength() - l->length() * 0.5) < 64, "60 BPM loop is half as long at 120 BPM");
+        CHECK (std::abs (frequency (*l->audio, fs) - 440.0) < 6.0, "pitch kept while stretching (" + juce::String (frequency (*l->audio, fs), 1) + " Hz)");
+
+        setParam (p, CbID::bpm, 200);
+        p.waitForRenders (20000);
+        l = p.getLoops()->loops[0];
+        CHECK (l->clamped && std::abs (l->playLength() - l->length() * 0.5) < 64, "more than 2x is limited and flagged");
+
+        p.setStretch (0, false);
+        p.waitForRenders (20000);
+        l = p.getLoops()->loops[0];
+        CHECK (l->audio == l->original && ! l->clamped, "stretch off plays the original");
+
+        p.setUserShift (0, 12);
+        p.waitForRenders (20000);
+        l = p.getLoops()->loops[0];
+        CHECK (l->playLength() == l->length(), "shifting keeps the length");
+        CHECK (std::abs (frequency (*l->audio, fs) - 880.0) < 12.0, "+12 is an octave up (" + juce::String (frequency (*l->audio, fs), 1) + " Hz)");
+
+        p.setKeyOverride (0, 7 + 12); // G minor
+        CHECK (p.getLoops()->loops[0]->effectiveKey() == 7 && p.getLoops()->loops[0]->effectiveMinor(), "key override");
+        p.setLoopBpm (0, 90);
+        CHECK (std::abs (p.getLoops()->loops[0]->bpm - 90) < 0.01, "loop tempo can be set");
+
+        // the sequencer lands on the grid after stretching a 2-bar loop from 100 to 120 BPM
+        ChopBloomProcessor q;
+        q.prepareToPlay (fs, 256);
+        q.setCurrentProgram (cb::numFactoryPresets - 1);
+        setParam (q, CbID::bpm, 120);
+        auto clicksFile = writeWav (clicks (fs, 1), fs, "chopbloom grid 60 bpm.wav"); // one click per 2 s loop
+        q.loadFile (0, clicksFile);
+        q.waitForRenders (20000);
+        CHECK (std::abs (q.getLoops()->loops[0]->playLength() - fs) < 64, "2 s loop at 60 BPM plays in 1 s at 120 BPM");
+        f.deleteFile(); clicksFile.deleteFile();
+    }
+
+    { // 13
+        std::cout << "[13] hand-moved markers survive slicing changes\n";
+        ChopBloomProcessor p;
+        p.setCurrentProgram (13);
+        auto edited = p.getLoops()->loops[0]->slices;
+        edited.push_back (777);
+        p.setMarkers (0, edited);
+        const auto kept = p.getLoops()->loops[0]->slices;
+        CHECK (p.getLoops()->loops[0]->edited, "marked as edited");
+        setParam (p, CbID::sliceMode, cb::count);
+        setParam (p, CbID::count, 6);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+        CHECK (p.getLoops()->loops[0]->slices == kept, "edited loop kept its markers");
+        CHECK (p.getLoops()->loops[1]->numSlices() == 6, "other loops re-sliced");
+        CHECK (p.sliceNotice.contains (p.getLoops()->loops[0]->name), "notice names the loop");
+        p.resliceLoop (0);
+        CHECK (! p.getLoops()->loops[0]->edited && p.getLoops()->loops[0]->numSlices() == 6, "re-slice this loop");
+
+        juce::MemoryBlock mb;
+        auto e = p.getLoops()->loops[1]->slices; e.push_back (999); p.setMarkers (1, e);
+        p.setStretch (2, false); p.setUserShift (2, -3);
+        p.getStateInformation (mb);
+        ChopBloomProcessor r; r.setStateInformation (mb.getData(), (int) mb.getSize());
+        CHECK (r.getLoops()->loops[1]->edited, "edited flag saved");
+        CHECK (! r.getLoops()->loops[2]->stretch && r.getLoops()->loops[2]->userShift == -3, "stretch and shift saved");
     }
 
     if (argc > 1)

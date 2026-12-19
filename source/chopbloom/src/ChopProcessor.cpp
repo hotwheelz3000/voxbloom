@@ -3,6 +3,7 @@
 #include "ChopEditor.h"
 #include "DemoLoops.h"
 #include <mutex>
+#include "../../third_party/signalsmith/signalsmith-stretch.h"
 
 using APVTS = juce::AudioProcessorValueTreeState;
 
@@ -62,7 +63,9 @@ ChopBloomProcessor::ChopBloomProcessor()
     for (auto id : { CbID::sliceMode, CbID::sens, CbID::count, CbID::grid, CbID::keyMatch })
         apvts.addParameterListener (id, this);
     loopSet = std::make_shared<cb::LoopSet>();
+    renderer.startThread();
     applyFactoryPreset (0);
+    startTimer (100);
 }
 
 ChopBloomProcessor::~ChopBloomProcessor()
@@ -70,6 +73,10 @@ ChopBloomProcessor::~ChopBloomProcessor()
     for (auto id : { CbID::sliceMode, CbID::sens, CbID::count, CbID::grid, CbID::keyMatch })
         apvts.removeParameterListener (id, this);
     cancelPendingUpdate();
+    stopTimer();
+    renderer.signalThreadShouldExit();
+    renderer.add ({}); // wake it
+    renderer.stopThread (4000);
 }
 
 bool ChopBloomProcessor::isBusesLayoutSupported (const BusesLayout& l) const
@@ -138,7 +145,7 @@ void ChopBloomProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
 void ChopBloomProcessor::sliceLoop (cb::Loop& l) const
 {
     auto v = [this] (const char* id) { return apvts.getRawParameterValue (id)->load(); };
-    l.slices = cb::analysis::slice (*l.audio, l.sourceRate, (int) v (CbID::sliceMode), v (CbID::sens),
+    l.slices = cb::analysis::slice (*l.original, l.sourceRate, (int) v (CbID::sliceMode), v (CbID::sens),
                                     (int) v (CbID::count), gridDivs[juce::jlimit (0, 3, (int) v (CbID::grid))], l.beats);
 }
 
@@ -150,7 +157,8 @@ std::shared_ptr<cb::Loop> ChopBloomProcessor::makeLoop (juce::AudioBuffer<float>
         audio.setSize (2, audio.getNumSamples(), true, false, false);
         audio.copyFrom (1, 0, audio, 0, 0, audio.getNumSamples());
     }
-    l->audio = std::make_shared<const juce::AudioBuffer<float>> (std::move (audio));
+    l->original = std::make_shared<const juce::AudioBuffer<float>> (std::move (audio));
+    l->audio = l->original;
     l->sourceRate = rate;
     l->name = name;
     cb::analysis::guessTempo (*l);
@@ -171,7 +179,8 @@ std::shared_ptr<cb::Loop> ChopBloomProcessor::makeDemoLoop (int demoId) const
         if (! prototypes[(size_t) demoId])
         {
             auto l = std::make_shared<cb::Loop>();
-            l->audio = std::make_shared<const juce::AudioBuffer<float>> (cb::demo::make (demoId));
+            l->original = std::make_shared<const juce::AudioBuffer<float>> (cb::demo::make (demoId));
+            l->audio = l->original;
             l->sourceRate = cb::demo::rate;
             l->name = cb::demo::loops[demoId].name;
             l->demoId = demoId;
@@ -200,6 +209,7 @@ void ChopBloomProcessor::publish (std::shared_ptr<cb::LoopSet> set)
         clampPattern (pattern, *set);
     }
     ++patternVersion;
+    requestRenders();
 }
 
 void ChopBloomProcessor::clampPattern (cb::Pattern& p, const cb::LoopSet& set) const
@@ -248,17 +258,206 @@ void ChopBloomProcessor::clearSlot (int slot)
     publish (set);
 }
 
-void ChopBloomProcessor::reslice()
+juce::StringArray ChopBloomProcessor::reslice()
 {
+    juce::StringArray skipped;
     auto set = std::make_shared<cb::LoopSet> (*getLoops());
     for (auto& l : set->loops)
     {
         if (! l) continue;
+        if (l->edited) { skipped.add (l->name); continue; }
         auto copy = std::make_shared<cb::Loop> (*l);
         sliceLoop (*copy);
         l = copy;
     }
     publish (set);
+    return skipped;
+}
+
+void ChopBloomProcessor::changeLoop (int slot, const std::function<void (cb::Loop&)>& change)
+{
+    auto set = std::make_shared<cb::LoopSet> (*getLoops());
+    auto& l = set->loops[(size_t) juce::jlimit (0, cb::maxLoops - 1, slot)];
+    if (! l) return;
+    auto copy = std::make_shared<cb::Loop> (*l);
+    change (*copy);
+    l = copy;
+    publish (set);
+}
+
+void ChopBloomProcessor::resliceLoop (int slot)
+{
+    changeLoop (slot, [this] (cb::Loop& l) { l.edited = false; sliceLoop (l); });
+}
+
+void ChopBloomProcessor::setStretch (int slot, bool on) { changeLoop (slot, [on] (cb::Loop& l) { l.stretch = on; }); }
+void ChopBloomProcessor::setKeyOverride (int slot, int key) { changeLoop (slot, [key] (cb::Loop& l) { l.keyOverride = juce::jlimit (-1, 23, key); }); }
+void ChopBloomProcessor::setUserShift (int slot, int st) { changeLoop (slot, [st] (cb::Loop& l) { l.userShift = juce::jlimit (-12, 12, st); }); }
+
+void ChopBloomProcessor::setLoopBpm (int slot, double bpm)
+{
+    changeLoop (slot, [bpm] (cb::Loop& l) {
+        l.bpm = juce::jlimit (40.0, 300.0, bpm);
+        l.beats = juce::jmax (1, (int) std::round (l.length() / l.sourceRate * l.bpm / 60.0));
+    });
+}
+
+// =================================================================== stretching
+double ChopBloomProcessor::targetBpm() const
+{
+    const double host = hostBpm.load();
+    return host > 0 ? host : (double) apvts.getRawParameterValue (CbID::bpm)->load();
+}
+
+void ChopBloomProcessor::RenderThread::add (RenderJob job)
+{
+    {
+        const std::lock_guard<std::mutex> g (lock);
+        if (job.original)
+        {
+            // a newer request for the same slot replaces the waiting one
+            queue.erase (std::remove_if (queue.begin(), queue.end(), [&] (const RenderJob& j) { return j.slot == job.slot; }), queue.end());
+            queue.push_back (std::move (job));
+        }
+    }
+    wake.signal();
+}
+
+std::vector<ChopBloomProcessor::RenderJob> ChopBloomProcessor::RenderThread::takeResults()
+{
+    const std::lock_guard<std::mutex> g (lock);
+    std::vector<RenderJob> out;
+    out.swap (done);
+    return out;
+}
+
+bool ChopBloomProcessor::RenderThread::busy() const
+{
+    const std::lock_guard<std::mutex> g (lock);
+    return working.load() || ! queue.empty() || ! done.empty();
+}
+
+void ChopBloomProcessor::RenderThread::run()
+{
+    while (! threadShouldExit())
+    {
+        RenderJob job;
+        {
+            const std::lock_guard<std::mutex> g (lock);
+            if (! queue.empty())
+            {
+                job = queue.front();
+                queue.erase (queue.begin());
+                working = true;
+            }
+        }
+        if (! job.original) { wake.wait (200); continue; }
+
+        const auto& in = *job.original;
+        const int inLen = in.getNumSamples();
+        const int outLen = juce::jmax (64, (int) std::round (inLen * job.ratio));
+        auto out = std::make_shared<juce::AudioBuffer<float>> (2, outLen);
+        out->clear();
+        signalsmith::stretch::SignalsmithStretch<float> stretch;
+        stretch.presetDefault (2, (float) job.rate);
+        stretch.setTransposeSemitones (job.shift);
+        const float* inputs[2] = { in.getReadPointer (0), in.getReadPointer (1) };
+        float* outputs[2] = { out->getWritePointer (0), out->getWritePointer (1) };
+        if (! stretch.exact (inputs, inLen, outputs, outLen))
+        {
+            // too short to stretch: plain resample keeps it usable
+            for (int c = 0; c < 2; ++c)
+                for (int i = 0; i < outLen; ++i)
+                    outputs[c][i] = inputs[c][juce::jlimit (0, inLen - 1, (int) ((juce::int64) i * inLen / outLen))];
+        }
+        job.result = out;
+        {
+            const std::lock_guard<std::mutex> g (lock);
+            done.push_back (std::move (job));
+            working = false;
+        }
+    }
+}
+
+static bool same (double a, double b) { return std::abs (a - b) < 1.0e-4; }
+
+void ChopBloomProcessor::requestRenders()
+{
+    const auto loops = getLoops();
+    const double target = targetBpm();
+    for (int i = 0; i < cb::maxLoops; ++i)
+    {
+        const auto& l = loops->loops[(size_t) i];
+        if (! l) { requestedFor[(size_t) i] = nullptr; continue; }
+        const double wanted = l->stretch && target > 0 ? l->bpm / target : 1.0;
+        const double ratio = juce::jlimit (0.5, 2.0, wanted);
+        const bool clamped = wanted < 0.4999 || wanted > 2.0001;
+        const float shift = l->totalShift();
+        if (same (ratio, l->renderedRatio) && std::abs (shift - l->renderedShift) < 0.01f && l->audio)
+        {
+            if (clamped != l->clamped) changeLoop (i, [clamped] (cb::Loop& x) { x.clamped = clamped; });
+            continue;
+        }
+        if (requestedFor[(size_t) i] == l->original.get() && same (requested[(size_t) i].first, ratio)
+            && std::abs (requested[(size_t) i].second - shift) < 0.01f) continue; // already on its way
+        requestedFor[(size_t) i] = l->original.get();
+        requested[(size_t) i] = { ratio, shift };
+        RenderJob job;
+        job.slot = i; job.original = l->original; job.rate = l->sourceRate; job.ratio = ratio; job.shift = shift;
+        if (same (ratio, 1.0) && std::abs (shift) < 0.01f)
+        {
+            job.result = l->original; // nothing to do
+            changeLoop (i, [job] (cb::Loop& x) {
+                if (x.original == job.original) { x.audio = job.result; x.renderedRatio = 1; x.renderedShift = 0; x.clamped = false; }
+            });
+            continue;
+        }
+        renderer.add (std::move (job));
+    }
+}
+
+void ChopBloomProcessor::collectRenders()
+{
+    for (auto& job : renderer.takeResults())
+    {
+        auto loops = getLoops();
+        const auto& l = loops->loops[(size_t) job.slot];
+        if (! l || l->original != job.original) continue;
+        const double target = targetBpm();
+        const double ratio = juce::jlimit (0.5, 2.0, l->stretch && target > 0 ? l->bpm / target : 1.0);
+        if (! same (ratio, job.ratio) || std::abs (l->totalShift() - job.shift) > 0.01f) continue; // outdated
+        const double wanted = l->stretch && target > 0 ? l->bpm / target : 1.0;
+        changeLoop (job.slot, [job, wanted] (cb::Loop& x) {
+            x.audio = job.result;
+            x.renderedRatio = job.ratio;
+            x.renderedShift = job.shift;
+            x.clamped = wanted < 0.4999 || wanted > 2.0001;
+        });
+    }
+}
+
+bool ChopBloomProcessor::rendersPending() const { return renderer.busy(); }
+
+bool ChopBloomProcessor::waitForRenders (int timeoutMs)
+{
+    const auto end = juce::Time::getMillisecondCounter() + (juce::uint32) timeoutMs;
+    requestRenders();
+    while (juce::Time::getMillisecondCounter() < end)
+    {
+        collectRenders();
+        if (! renderer.busy()) { collectRenders(); return true; }
+        juce::Thread::sleep (5);
+    }
+    return false;
+}
+
+void ChopBloomProcessor::timerCallback()
+{
+    collectRenders();
+    // follow tempo changes once they settle, so dragging the tempo doesn't queue dozens of renders
+    const double target = targetBpm();
+    if (std::abs (target - pendingTarget) > 0.01) { pendingTarget = target; stableTicks = 0; }
+    else if (std::abs (target - lastTarget) > 0.01 && ++stableTicks >= 3) { lastTarget = target; requestRenders(); }
 }
 
 void ChopBloomProcessor::setMarkers (int slot, std::vector<int> starts)
@@ -273,6 +472,7 @@ void ChopBloomProcessor::setMarkers (int slot, std::vector<int> starts)
     for (int s : starts)
         if (s > clean.back() + 64 && s < copy->length() - 64 && (int) clean.size() < cb::maxSlices) clean.push_back (s);
     copy->slices = clean;
+    copy->edited = true;
     l = copy;
     publish (set);
 }
@@ -285,7 +485,7 @@ void ChopBloomProcessor::splitSlice (int slot, int slice)
     const int a = l->sliceStart (slice), b = l->sliceEnd (slice);
     if (b - a < 256) return;
     auto starts = l->slices;
-    starts.push_back (cb::analysis::snapToZero (*l->audio, (a + b) / 2, 200));
+    starts.push_back (cb::analysis::snapToZero (*l->original, (a + b) / 2, 200));
     // steps after the split slice keep pointing at the same audio
     {
         const juce::SpinLock::ScopedLockType lock (patternLock);
@@ -312,7 +512,16 @@ void ChopBloomProcessor::parameterChanged (const juce::String& id, float)
 void ChopBloomProcessor::handleAsyncUpdate()
 {
     if (ignoreSliceChanges.load() > 0) return;
-    if (sliceChanged.exchange (false)) { reslice(); keyChanged = false; }
+    if (sliceChanged.exchange (false))
+    {
+        const auto skipped = reslice();
+        keyChanged = false;
+        if (! skipped.isEmpty())
+        {
+            sliceNotice = "Kept your markers on " + skipped.joinIntoString (", ") + ". Use its tab menu to re-slice it.";
+            ++sliceNoticeVersion;
+        }
+    }
     if (keyChanged.exchange (false)) publish (std::make_shared<cb::LoopSet> (*getLoops()));
 }
 
@@ -530,10 +739,14 @@ juce::ValueTree ChopBloomProcessor::captureState (bool includeAudio)
         x.setProperty ("beats", l->beats, nullptr);
         x.setProperty ("key", l->key, nullptr);
         x.setProperty ("minor", l->minor, nullptr);
+        x.setProperty ("keyOverride", l->keyOverride, nullptr);
+        x.setProperty ("userShift", l->userShift, nullptr);
+        x.setProperty ("stretch", l->stretch, nullptr);
+        x.setProperty ("edited", l->edited, nullptr);
         juce::StringArray starts;
         for (int st : l->slices) starts.add (juce::String (st));
         x.setProperty ("slices", starts.joinIntoString (","), nullptr);
-        if (includeAudio && l->demoId < 0 && l->audio)
+        if (includeAudio && l->demoId < 0 && l->original)
         {
             // keep the user's audio with the project, compressed losslessly
             juce::MemoryBlock mb;
@@ -543,7 +756,7 @@ juce::ValueTree ChopBloomProcessor::captureState (bool includeAudio)
             {
                 stream.release();
                 std::unique_ptr<juce::AudioFormatWriter> writer (w);
-                writer->writeFromAudioSampleBuffer (*l->audio, 0, l->length());
+                writer->writeFromAudioSampleBuffer (*l->original, 0, l->length());
                 writer.reset();
                 x.setProperty ("audio", mb, nullptr);
                 x.setProperty ("rate", l->sourceRate, nullptr);
@@ -600,6 +813,10 @@ void ChopBloomProcessor::restoreState (const juce::ValueTree& s)
         l->beats = x.getProperty ("beats", l->beats);
         l->key = x.getProperty ("key", l->key);
         l->minor = x.getProperty ("minor", l->minor);
+        l->keyOverride = juce::jlimit (-1, 23, (int) x.getProperty ("keyOverride", -1));
+        l->userShift = juce::jlimit (-12, 12, (int) x.getProperty ("userShift", 0));
+        l->stretch = x.getProperty ("stretch", true);
+        l->edited = x.getProperty ("edited", false);
         std::vector<int> starts;
         for (auto& t : juce::StringArray::fromTokens (x.getProperty ("slices").toString(), ",", ""))
             if (t.isNotEmpty()) starts.push_back (t.getIntValue());
@@ -660,6 +877,7 @@ juce::File ChopBloomProcessor::getRenderFolder()
 
 juce::File ChopBloomProcessor::renderToFile (int bars, juce::String& problem)
 {
+    waitForRenders (10000);
     auto loops = getLoops();
     if (loops->isEmpty()) { problem = "Load a loop first."; return {}; }
     const double rate = getSampleRate() > 0 ? getSampleRate() : 44100.0;

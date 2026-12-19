@@ -14,22 +14,38 @@ enum SliceMode { transient = 0, rms, grid, count };
 
 struct Loop
 {
-    std::shared_ptr<const juce::AudioBuffer<float>> audio; // always 2 channels
+    std::shared_ptr<const juce::AudioBuffer<float>> original; // as loaded, always 2 channels
+    std::shared_ptr<const juce::AudioBuffer<float>> audio;    // what plays: original stretched and/or shifted
     double sourceRate = 44100.0;
     juce::String name, path;
     int demoId = -1;
-    std::vector<int> slices; // start samples, ascending, first is 0
+    std::vector<int> slices; // start samples in the original, ascending, first is 0
     double bpm = 120.0;
     int beats = 8;
     bool bpmFromName = false;
-    int key = -1;       // 0 = C .. 11 = B, -1 = no clear key (drums)
+    int key = -1;          // detected: 0 = C .. 11 = B, -1 = no clear key (drums)
     bool minor = false;
-    float keyShift = 0; // semitones applied so this loop matches loop 1
+    int keyOverride = -1;  // -1 = use the detected key, 0..11 major, 12..23 minor
+    int userShift = 0;     // semitones the user added
+    float keyShift = 0;    // semitones Key Match added
+    bool stretch = true;   // follow the DAW tempo
+    bool edited = false;   // markers moved by hand: slicing changes leave them alone
+    double renderedRatio = 1.0; // what `audio` holds: length ratio and shift
+    float renderedShift = 0;
+    bool clamped = false;  // the tempo change was more than 2x, so it was limited
 
-    int length() const { return audio ? audio->getNumSamples() : 0; }
+    int length() const { return original ? original->getNumSamples() : 0; }
+    int playLength() const { return audio ? audio->getNumSamples() : 0; }
     int numSlices() const { return (int) slices.size(); }
     int sliceStart (int i) const { return slices[(size_t) juce::jlimit (0, numSlices() - 1, i)]; }
     int sliceEnd (int i) const { return i + 1 < numSlices() ? slices[(size_t) (i + 1)] : length(); }
+    int toPlay (int originalPos) const
+    {
+        return length() > 0 ? (int) ((juce::int64) originalPos * playLength() / length()) : 0;
+    }
+    int effectiveKey() const { return keyOverride >= 0 ? keyOverride % 12 : key; }
+    bool effectiveMinor() const { return keyOverride >= 0 ? keyOverride >= 12 : minor; }
+    float totalShift() const { return keyShift + (float) userShift; }
 };
 
 struct LoopSet

@@ -191,10 +191,10 @@ void WaveView::paint (juce::Graphics& g)
 
     // waveform (min/max per pixel column, cached)
     const int w = getWidth() - 20;
-    if (peaksFor != l->audio.get() || peaksWidth != w)
+    if (peaksFor != l->original.get() || peaksWidth != w)
     {
         peaks.assign ((size_t) w * 2, 0.0f);
-        const auto& a = *l->audio;
+        const auto& a = *l->original;
         for (int px = 0; px < w; ++px)
         {
             const int s0 = (int) ((juce::int64) len * px / w), s1 = juce::jmax (s0 + 1, (int) ((juce::int64) len * (px + 1) / w));
@@ -206,7 +206,7 @@ void WaveView::paint (juce::Graphics& g)
             }
             peaks[(size_t) px * 2] = lo; peaks[(size_t) px * 2 + 1] = hi;
         }
-        peaksFor = l->audio.get();
+        peaksFor = l->original.get();
         peaksWidth = w;
     }
     Path wave;
@@ -295,7 +295,7 @@ void WaveView::mouseUp (const juce::MouseEvent&)
     if (dragIndex > 0 && dragged)
     {
         auto l = current();
-        if (l) dragMarkers[(size_t) dragIndex] = cb::analysis::snapToZero (*l->audio, dragMarkers[(size_t) dragIndex], 150);
+        if (l) dragMarkers[(size_t) dragIndex] = cb::analysis::snapToZero (*l->original, dragMarkers[(size_t) dragIndex], 150);
         proc.setMarkers (proc.selectedSlot, dragMarkers);
     }
     dragIndex = -1;
@@ -307,7 +307,7 @@ void WaveView::mouseDoubleClick (const juce::MouseEvent& e)
     auto l = current();
     if (! l || markerNear (e.position.x) >= 0) return;
     auto starts = l->slices;
-    starts.push_back (cb::analysis::snapToZero (*l->audio, sampleAt (e.position.x, l->length()), 150));
+    starts.push_back (cb::analysis::snapToZero (*l->original, sampleAt (e.position.x, l->length()), 150));
     proc.setMarkers (proc.selectedSlot, starts);
 }
 
@@ -757,9 +757,32 @@ void EditorContent::refreshTabs()
         const auto& l = loops->loops[(size_t) i];
         static const juce::String dot = juce::String::fromUTF8 ("  \xc2\xb7  ");
         juce::String t = juce::String (i + 1) + "  ";
-        if (l) t << l->name << dot << juce::roundToInt (l->bpm) << " BPM" << dot << cb::analysis::keyName (l->key, l->minor)
-                 << (std::abs (l->keyShift) > 0.01f ? (l->keyShift > 0 ? "  +" : "  ") + juce::String ((int) l->keyShift) : juce::String());
-        else t << "Empty";
+        if (l)
+        {
+            t << l->name << dot << juce::roundToInt (l->bpm);
+            const double target = proc.targetBpm();
+            if (l->stretch && std::abs (l->bpm - target) > 0.5) t << juce::String::fromUTF8 ("\xe2\x86\x92") << juce::roundToInt (target);
+            if (l->clamped) t << "!";
+            t << dot << cb::analysis::keyName (l->effectiveKey(), l->effectiveMinor());
+            const int shift = juce::roundToInt (l->totalShift());
+            if (shift != 0 && l->effectiveKey() >= 0)
+            {
+                const int rel = ((l->effectiveKey() + shift) % 12 + 12) % 12;
+                t << juce::String::fromUTF8 (" \xe2\x86\x92 ") << cb::analysis::keyName (rel, l->effectiveMinor());
+            }
+            if (shift != 0) t << "  " << (shift > 0 ? "+" : juce::String::fromUTF8 ("\xe2\x88\x92")) << std::abs (shift);
+            if (l->edited) t << dot << "Edited";
+            juce::String tip;
+            tip << l->name << "\nRecorded at " << juce::String (l->bpm, 1) << " BPM"
+                << (l->stretch ? ", stretched to " + juce::String (juce::roundToInt (proc.targetBpm())) + " BPM" : ", not stretched")
+                << (l->clamped ? " (limited to 2x; the tempos are far apart)" : "")
+                << "\nKey: " << cb::analysis::keyName (l->effectiveKey(), l->effectiveMinor()) << (l->keyOverride >= 0 ? " (set by you)" : " (detected)");
+            if (shift != 0) tip << ", shifted " << (shift > 0 ? "+" : "") << shift << " semitones";
+            if (l->edited) tip << "\nMarkers edited by hand: slicing changes leave them alone.";
+            tip << "\n\nUse the ... menu for tempo, key, shift and re-slicing.";
+            tabs[i].setTooltip (tip);
+        }
+        else { t << "Empty"; tabs[i].setTooltip ("Drop audio files here, or use the ... menu."); }
         tabs[i].setButtonText (t);
         tabs[i].setToggleState (i == proc.selectedSlot, juce::dontSendNotification);
     }
@@ -789,13 +812,31 @@ void EditorContent::openSlotMenu (int slot)
     juce::PopupMenu demos;
     for (int i = 0; i < cb::demo::count; ++i)
         demos.addItem (100 + i, juce::String (cb::demo::loops[i].name) + "  (" + juce::String ((int) cb::demo::loops[i].bpm) + " BPM)");
+    const auto l = proc.getLoops()->loops[(size_t) slot];
     juce::PopupMenu m;
     m.addSectionHeader ("LOOP " + juce::String (slot + 1));
     m.addItem (1, "Load audio file...");
     m.addSubMenu ("Built-in loops", demos);
+    if (l)
+    {
+        m.addSeparator();
+        m.addItem (10, "Stretch to song tempo", true, l->stretch);
+        m.addItem (11, "Set loop tempo... (now " + juce::String (l->bpm, 1) + " BPM)");
+        m.addItem (12, "Double loop tempo");
+        m.addItem (13, "Half loop tempo");
+        juce::PopupMenu keys;
+        keys.addItem (300, "Auto (detected: " + cb::analysis::keyName (l->key, l->minor) + ")", true, l->keyOverride < 0);
+        keys.addSeparator();
+        for (int k = 0; k < 24; ++k) keys.addItem (400 + k, cb::analysis::keyName (k % 12, k >= 12), true, l->keyOverride == k);
+        m.addSubMenu ("Key: " + cb::analysis::keyName (l->effectiveKey(), l->effectiveMinor()), keys);
+        m.addItem (14, "Shift up 1 semitone", l->userShift < 12);
+        m.addItem (15, "Shift down 1 semitone", l->userShift > -12);
+        m.addItem (16, "Reset my shift", l->userShift != 0);
+        m.addItem (17, "Re-slice this loop (undo marker edits)", l->edited);
+    }
     m.addSeparator();
-    m.addItem (2, "Clear", proc.getLoops()->loops[(size_t) slot] != nullptr);
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (tabMenus[slot]), [this, slot] (int r) {
+    m.addItem (2, "Clear", l != nullptr);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (tabMenus[slot]), [this, slot, l] (int r) {
         if (r == 1)
         {
             auto chooser = std::make_shared<juce::FileChooser> ("Load a loop", juce::File(), proc.formats.getWildcardForAllFormats());
@@ -805,6 +846,28 @@ void EditorContent::openSlotMenu (int slot)
                                   });
         }
         else if (r == 2) proc.clearSlot (slot);
+        else if (r == 10 && l) proc.setStretch (slot, ! l->stretch);
+        else if (r == 11 && l)
+        {
+            auto* w = new juce::AlertWindow ("Loop tempo", "The tempo this loop was recorded at. ChopBloom stretches it from this to the song tempo.",
+                                             juce::MessageBoxIconType::NoIcon);
+            w->addTextEditor ("bpm", juce::String (l->bpm, 1));
+            w->addButton ("Set", 1, juce::KeyPress (juce::KeyPress::returnKey));
+            w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+            w->enterModalState (true, juce::ModalCallbackFunction::create ([this, w, slot] (int res) {
+                const double v = w->getTextEditorContents ("bpm").getDoubleValue();
+                if (res == 1 && v >= 40 && v <= 300) proc.setLoopBpm (slot, v);
+                else if (res == 1) showMessage ("Enter a tempo from 40 to 300 BPM.");
+            }), true);
+        }
+        else if (r == 12 && l) proc.setLoopBpm (slot, l->bpm * 2);
+        else if (r == 13 && l) proc.setLoopBpm (slot, l->bpm / 2);
+        else if (r == 14 && l) proc.setUserShift (slot, l->userShift + 1);
+        else if (r == 15 && l) proc.setUserShift (slot, l->userShift - 1);
+        else if (r == 16) proc.setUserShift (slot, 0);
+        else if (r == 17) proc.resliceLoop (slot);
+        else if (r == 300) proc.setKeyOverride (slot, -1);
+        else if (r >= 400 && r < 424) proc.setKeyOverride (slot, r - 400);
         else if (r >= 100) { proc.loadDemo (slot, r - 100); selectSlot (slot); }
     });
 }
@@ -843,6 +906,8 @@ void EditorContent::tick()
     }
     if (proc.currentPresetName != shownPreset) refreshPresetBox();
     if (barsBox.getSelectedId() != proc.dragBars) barsBox.setSelectedId (proc.dragBars, juce::dontSendNotification);
+    if (proc.sliceNoticeVersion.load() != lastNotice) { lastNotice = proc.sliceNoticeVersion.load(); showMessage (proc.sliceNotice); }
+    if (std::abs (proc.targetBpm() - lastTarget) > 0.5) { lastTarget = proc.targetBpm(); refreshTabs(); }
     if (messageTicks > 0 && --messageTicks == 0) message.setText ({}, juce::dontSendNotification);
 }
 

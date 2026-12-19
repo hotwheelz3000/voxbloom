@@ -152,7 +152,8 @@ private:
     juce::TextButton saveWav { "Save WAV" };
     juce::Label message;
 
-    int lastStep = -2, lastPatternVersion = -1, messageTicks = 0;
+    int lastStep = -2, lastPatternVersion = -1, messageTicks = 0, lastNotice = 0;
+    double lastTarget = 0;
     float lastPos = -2;
     const cb::LoopSet* lastLoops = nullptr;
     juce::String shownPreset;

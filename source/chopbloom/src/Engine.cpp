@@ -219,8 +219,8 @@ void guessTempo (Loop& l)
 void detectKey (Loop& l)
 {
     l.key = -1; l.minor = false;
-    if (! l.audio || l.length() < 1024) return;
-    const auto& a = *l.audio;
+    if (! l.original || l.length() < 1024) return;
+    const auto& a = *l.original;
     const int factor = juce::jmax (1, (int) std::round (l.sourceRate / 11025.0));
     const double sr2 = l.sourceRate / factor;
     const int n2 = juce::jmin (a.getNumSamples() / factor, (int) (sr2 * 30));
@@ -278,14 +278,14 @@ void matchKeys (LoopSet& set, bool enabled)
 {
     int target = -1;
     for (auto& l : set.loops)
-        if (l && l->key >= 0) { target = (l->key + (l->minor ? 3 : 0)) % 12; break; }
+        if (l && l->effectiveKey() >= 0) { target = (l->effectiveKey() + (l->effectiveMinor() ? 3 : 0)) % 12; break; }
     for (auto& l : set.loops)
     {
         if (! l) continue;
         float shift = 0;
-        if (enabled && target >= 0 && l->key >= 0)
+        if (enabled && target >= 0 && l->effectiveKey() >= 0)
         {
-            int d = (target - (l->key + (l->minor ? 3 : 0)) % 12 + 24) % 12;
+            int d = (target - (l->effectiveKey() + (l->effectiveMinor() ? 3 : 0)) % 12 + 24) % 12;
             if (d > 5) d -= 12;
             shift = (float) d;
         }
@@ -354,7 +354,7 @@ void Engine::startVoice (int loop, int slice, int offset, double semis, bool rev
     juce::ignoreUnused (offset);
     if (! loops || loop < 0 || loop >= maxLoops) return;
     const auto& l = loops->loops[(size_t) loop];
-    if (! l || l->numSlices() == 0 || l->length() < 2) return;
+    if (! l || l->numSlices() == 0 || l->length() < 2 || l->playLength() < 2) return;
     slice = juce::jlimit (0, l->numSlices() - 1, slice);
     Voice* v = nullptr;
     for (auto& x : voices) if (! x.active) { v = &x; break; }
@@ -367,9 +367,9 @@ void Engine::startVoice (int loop, int slice, int offset, double semis, bool rev
     v->active = true;
     v->audio = l->audio.get();
     v->loop = loop;
-    v->start = l->sliceStart (slice);
-    v->end = juce::jmax (v->start + 2, l->sliceEnd (slice));
-    v->rate = std::pow (2.0, (semis + l->keyShift) / 12.0) * l->sourceRate / sr;
+    v->start = juce::jlimit (0, l->playLength() - 2, l->toPlay (l->sliceStart (slice)));
+    v->end = juce::jlimit (v->start + 2, l->playLength(), l->toPlay (l->sliceEnd (slice)));
+    v->rate = std::pow (2.0, semis / 12.0) * l->sourceRate / sr;
     v->reverse = reverse;
     v->pos = reverse ? (double) (v->end - 1) : (double) v->start;
     v->bus = juce::jlimit (0, 2, bus);
