@@ -37,7 +37,18 @@ APVTS::ParameterLayout ChopBloomProcessor::createLayout()
     add01 (CbID::chance, "Chance", 1.0f);
     add01 (CbID::nudge, "Nudge", 0.0f);
     add01 (CbID::randPitch, "Random Pitch", 0.0f);
-    add01 (CbID::tighten, "Tighten", 0.0f);
+    add01 (CbID::tighten, "Tight", 0.0f);
+    add01 (CbID::gate, "Gate", 1.0f);
+    p.push_back (std::make_unique<AudioParameterInt> (ParameterID { CbID::pitch, 1 }, "Pitch", -12, 12, 0,
+        AudioParameterIntAttributes().withStringFromValueFunction ([] (int v, int) { return (v > 0 ? "+" : "") + String (v) + " st"; })));
+    {
+        StringArray g;
+        for (const auto& x : cb::guides) g.add (x.name);
+        p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { CbID::guide, 1 }, "Guide", g, 0));
+        StringArray keys { "Auto" };
+        for (int k = 0; k < 24; ++k) keys.add (cb::analysis::keyName (k % 12, k >= 12));
+        p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { CbID::keyTarget, 1 }, "Key", keys, 0));
+    }
     add01 (CbID::crushBits, "Crush Bits", 0.5f);
     add01 (CbID::crushRate, "Crush Rate", 0.2f);
     add01 (CbID::crushTone, "Crush Tone", 0.8f);
@@ -59,7 +70,7 @@ ChopBloomProcessor::ChopBloomProcessor()
       apvts (*this, nullptr, "ChopBloom", createLayout())
 {
     formats.registerBasicFormats();
-    for (auto id : { CbID::sliceMode, CbID::sens, CbID::count, CbID::grid, CbID::keyMatch })
+    for (auto id : { CbID::sliceMode, CbID::sens, CbID::count, CbID::grid, CbID::keyMatch, CbID::keyTarget })
         apvts.addParameterListener (id, this);
     loopSet = std::make_shared<cb::LoopSet>();
     renderer.startThread();
@@ -69,7 +80,7 @@ ChopBloomProcessor::ChopBloomProcessor()
 
 ChopBloomProcessor::~ChopBloomProcessor()
 {
-    for (auto id : { CbID::sliceMode, CbID::sens, CbID::count, CbID::grid, CbID::keyMatch })
+    for (auto id : { CbID::sliceMode, CbID::sens, CbID::count, CbID::grid, CbID::keyMatch, CbID::keyTarget })
         apvts.removeParameterListener (id, this);
     cancelPendingUpdate();
     stopTimer();
@@ -98,7 +109,7 @@ cb::Params ChopBloomProcessor::currentParams() const
     cb::Params p;
     p.length = lengths[juce::jlimit (0, 2, (int) v (CbID::length))];
     p.swing = v (CbID::swing); p.chance = v (CbID::chance); p.nudge = v (CbID::nudge);
-    p.randPitch = v (CbID::randPitch); p.tighten = v (CbID::tighten); p.volumeDb = v (CbID::volume);
+    p.randPitch = v (CbID::randPitch); p.tight = v (CbID::tighten); p.gate = v (CbID::gate); p.volumeDb = v (CbID::volume);
     p.crushBits = v (CbID::crushBits); p.crushRate = v (CbID::crushRate); p.crushTone = v (CbID::crushTone);
     p.crushLevelDb = v (CbID::crushLevel);
     p.delayDiv = (int) v (CbID::delayDiv); p.feedback = v (CbID::feedback); p.verb = v (CbID::verb);
@@ -137,6 +148,7 @@ void ChopBloomProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     uiStep = engine.currentStep;
     uiLoop = engine.lastLoop;
     uiPos = engine.lastPos;
+    uiNote = engine.lastNote;
     midi.clear();
 }
 
@@ -144,6 +156,7 @@ void ChopBloomProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
 void ChopBloomProcessor::sliceLoop (cb::Loop& l) const
 {
     auto v = [this] (const char* id) { return apvts.getRawParameterValue (id)->load(); };
+    l.leads.clear();
     l.slices = cb::analysis::slice (*l.original, l.sourceRate, (int) v (CbID::sliceMode), v (CbID::sens),
                                     (int) v (CbID::count), gridDivs[juce::jlimit (0, 3, (int) v (CbID::grid))], l.beats);
 }
@@ -168,7 +181,15 @@ std::shared_ptr<cb::Loop> ChopBloomProcessor::makeLoop (juce::AudioBuffer<float>
 
 void ChopBloomProcessor::publish (std::shared_ptr<cb::LoopSet> set)
 {
-    cb::analysis::matchKeys (*set, apvts.getRawParameterValue (CbID::keyMatch)->load() > 0.5f);
+    for (auto& l : set->loops)
+        if (l && l->leads.size() != l->slices.size())
+        {
+            auto copy = std::make_shared<cb::Loop> (*l);
+            cb::analysis::measureSlices (*copy);
+            l = copy;
+        }
+    cb::analysis::matchKeys (*set, apvts.getRawParameterValue (CbID::keyMatch)->load() > 0.5f,
+                             (int) apvts.getRawParameterValue (CbID::keyTarget)->load() - 1);
     auto old = std::atomic_exchange (&loopSet, std::shared_ptr<const cb::LoopSet> (set));
     graveyard.push_back (old);
     // anything the audio thread has moved past can go
@@ -354,7 +375,7 @@ void ChopBloomProcessor::requestRenders()
         const double wanted = l->stretch && target > 0 ? l->bpm / target : 1.0;
         const double ratio = juce::jlimit (0.5, 2.0, wanted);
         const bool clamped = wanted < 0.4999 || wanted > 2.0001;
-        const float shift = l->totalShift();
+        const float shift = l->totalShift() + globalShift();
         if (same (ratio, l->renderedRatio) && std::abs (shift - l->renderedShift) < 0.01f && l->audio)
         {
             if (clamped != l->clamped) changeLoop (i, [clamped] (cb::Loop& x) { x.clamped = clamped; });
@@ -387,7 +408,7 @@ void ChopBloomProcessor::collectRenders()
         if (! l || l->original != job.original) continue;
         const double target = targetBpm();
         const double ratio = juce::jlimit (0.5, 2.0, l->stretch && target > 0 ? l->bpm / target : 1.0);
-        if (! same (ratio, job.ratio) || std::abs (l->totalShift() - job.shift) > 0.01f) continue; // outdated
+        if (! same (ratio, job.ratio) || std::abs (l->totalShift() + globalShift() - job.shift) > 0.01f) continue; // outdated
         const double wanted = l->stretch && target > 0 ? l->bpm / target : 1.0;
         changeLoop (job.slot, [job, wanted] (cb::Loop& x) {
             x.audio = job.result;
@@ -420,6 +441,7 @@ void ChopBloomProcessor::timerCallback()
     const double target = targetBpm();
     if (std::abs (target - pendingTarget) > 0.01) { pendingTarget = target; stableTicks = 0; }
     else if (std::abs (target - lastTarget) > 0.01 && ++stableTicks >= 3) { lastTarget = target; requestRenders(); }
+    if (std::abs (globalShift() - lastPitch) > 0.01f) { lastPitch = globalShift(); requestRenders(); }
 }
 
 void ChopBloomProcessor::setMarkers (int slot, std::vector<int> starts)
@@ -434,6 +456,7 @@ void ChopBloomProcessor::setMarkers (int slot, std::vector<int> starts)
     for (int s : starts)
         if (s > clean.back() + 64 && s < copy->length() - 64 && (int) clean.size() < cb::maxSlices) clean.push_back (s);
     copy->slices = clean;
+    copy->leads.clear();
     copy->edited = true;
     l = copy;
     publish (set);
@@ -494,8 +517,22 @@ cb::Pattern ChopBloomProcessor::getPattern() const
     return pattern;
 }
 
-void ChopBloomProcessor::setPattern (const cb::Pattern& p)
+void ChopBloomProcessor::setPattern (const cb::Pattern& p) { setPatternInternal (p, true); currentRhythm = -1; }
+
+void ChopBloomProcessor::setPatternInternal (const cb::Pattern& p, bool recordUndo)
 {
+    if (recordUndo)
+    {
+        // quick runs of edits (a slider drag) become one undo step
+        const auto now = juce::Time::getMillisecondCounter();
+        if (undoStack.empty() || now - lastUndoPush > 350)
+        {
+            undoStack.push_back (getPattern());
+            if (undoStack.size() > 100) undoStack.erase (undoStack.begin());
+        }
+        lastUndoPush = now;
+        redoStack.clear();
+    }
     {
         const juce::SpinLock::ScopedLockType lock (patternLock);
         pattern = p;
@@ -511,27 +548,156 @@ void ChopBloomProcessor::setStep (int index, const cb::Step& s)
     setPattern (p);
 }
 
-void ChopBloomProcessor::shuffle()
+void ChopBloomProcessor::randomizeInto (cb::Pattern& p, juce::Random& rng, int what) const
+{
+    const auto loops = getLoops();
+    const int total = loops->totalSlices();
+    const int guide = juce::jlimit (0, cb::numGuides - 1, (int) apvts.getRawParameterValue (CbID::guide)->load());
+    const char* g = cb::guides[guide].steps;
+    // the punchiest third of all slices land on the guide's hits
+    std::vector<std::pair<float, int>> byPunch;
+    for (int l = 0; l < cb::maxLoops; ++l)
+        if (const auto& loop = loops->loops[(size_t) l])
+            for (int i = 0; i < loop->numSlices(); ++i)
+                byPunch.push_back ({ i < (int) loop->punch.size() ? loop->punch[(size_t) i] : 0.0f, loops->globalIndex (l, i) });
+    std::sort (byPunch.begin(), byPunch.end(), [] (auto& a, auto& b) { return a.first > b.first; });
+    const int punchy = juce::jmax (1, (int) byPunch.size() / 3);
+    std::vector<int> loaded;
+    for (int l = 0; l < cb::maxLoops; ++l) if (loops->loops[(size_t) l]) loaded.push_back (l);
+    static const int jumps[] = { 0, 0, 0, 12, -12, 7, -5, 5 };
+
+    for (int i = 0; i < cb::maxSteps; ++i)
+    {
+        auto& s = p.steps[(size_t) i];
+        if (s.locked) continue;
+        const char gc = g[i % 16];
+        const bool hit = guide > 0 && gc == 'x';
+        if (what == rndAll || what == rndRhythm)
+        {
+            const float odds = gc == 'x' ? 1.0f : gc == 'o' ? (guide == 0 ? 0.88f : 0.7f) : 0.25f;
+            s.on = (i == 0 && guide == 0) || rng.nextFloat() < odds;
+            const float rr = rng.nextFloat() * (guide == 4 ? 0.5f : 1.0f); // Trap rolls more
+            s.ratchet = hit ? 1 : rr < 0.02f ? 4 : rr < 0.06f ? 3 : rr < 0.14f ? 2 : 1;
+        }
+        if (total > 0 && what == rndAll)
+        {
+            loops->locate (hit && ! byPunch.empty() ? byPunch[(size_t) rng.nextInt (punchy)].second : rng.nextInt (total), s.loop, s.slice);
+            s.reverse = ! hit && rng.nextFloat() < 0.06f;
+            s.pitch = 0; s.fade = 0; s.fadeIn = 0;
+        }
+        else if (total > 0 && what == rndSlices)
+        {
+            if (const auto& l = loops->loops[(size_t) juce::jlimit (0, 3, s.loop)]) s.slice = rng.nextInt (juce::jmax (1, l->numSlices()));
+        }
+        else if (total > 0 && what == rndSamples && ! loaded.empty())
+        {
+            const auto& from = loops->loops[(size_t) juce::jlimit (0, 3, s.loop)];
+            int to = loaded[(size_t) rng.nextInt ((int) loaded.size())];
+            if (loaded.size() > 1) while (to == s.loop) to = loaded[(size_t) rng.nextInt ((int) loaded.size())];
+            const int oldN = from ? juce::jmax (1, from->numSlices()) : 1, newN = juce::jmax (1, loops->loops[(size_t) to]->numSlices());
+            s.slice = juce::jlimit (0, newN - 1, s.slice * newN / oldN);
+            s.loop = to;
+        }
+        else if (what == rndPitch) s.pitch = jumps[rng.nextInt (8)];
+        else if (what == rndRatchets) { const float rr = rng.nextFloat(); s.ratchet = rr < 0.1f ? 4 : rr < 0.25f ? 3 : rr < 0.5f ? 2 : 1; }
+    }
+    if (what == rndAll || what == rndRhythm) p.seed = (juce::uint32) rng.nextInt();
+}
+
+void ChopBloomProcessor::randomize (int what)
 {
     auto p = getPattern();
-    auto loops = getLoops();
-    const int total = loops->totalSlices();
-    auto& rng = juce::Random::getSystemRandom();
-    p.seed = (juce::uint32) rng.nextInt();
-    if (total > 0)
-        for (int i = 0; i < cb::maxSteps; ++i)
-        {
-            auto& s = p.steps[(size_t) i];
-            if (s.locked) continue;
-            loops->locate (rng.nextInt (total), s.loop, s.slice);
-            s.on = i == 0 || rng.nextFloat() > 0.12f;
-            const float r = rng.nextFloat();
-            s.ratchet = r < 0.02f ? 4 : r < 0.06f ? 3 : r < 0.14f ? 2 : 1;
-            s.reverse = rng.nextFloat() < 0.06f;
-            s.pitch = 0;
-            s.fade = 0;
-        }
+    randomizeInto (p, juce::Random::getSystemRandom(), what);
     setPattern (p);
+}
+
+void ChopBloomProcessor::clearPart (int what)
+{
+    auto p = getPattern();
+    for (auto& s : p.steps)
+    {
+        if (s.locked) continue;
+        switch (what)
+        {
+            case clrPitch:    s.pitch = 0; break;
+            case clrRatchets: s.ratchet = 1; break;
+            case clrFades:    s.fade = 0; s.fadeIn = 0; break;
+            case clrBuses:    s.bus = 0; break;
+            case clrReverse:  s.reverse = false; break;
+            default:          s.on = true; break;
+        }
+    }
+    setPattern (p);
+}
+
+void ChopBloomProcessor::applyRhythm (int index)
+{
+    index = juce::jlimit (0, cb::numRhythms - 1, index);
+    const char* r = cb::rhythms[index].steps;
+    auto p = getPattern();
+    for (int i = 0; i < cb::maxSteps; ++i)
+    {
+        auto& s = p.steps[(size_t) i];
+        if (s.locked) continue;
+        const char c = r[i % 16];
+        s.on = c != '.';
+        s.ratchet = (c >= '2' && c <= '4') ? c - '0' : 1;
+        s.reverse = c == 'r';
+        s.fade = c == 'f' ? 0.6f : 0.0f;
+        s.fadeIn = c == 'i' ? 0.6f : 0.0f;
+    }
+    setPattern (p);
+    currentRhythm = index;
+}
+
+void ChopBloomProcessor::clearAll()
+{
+    publish (std::make_shared<cb::LoopSet>());
+    cb::Pattern p;
+    for (int i = 0; i < cb::maxSteps; ++i) p.steps[(size_t) i].slice = i;
+    setPattern (p);
+}
+
+bool ChopBloomProcessor::undo()
+{
+    if (undoStack.empty()) return false;
+    redoStack.push_back (getPattern());
+    setPatternInternal (undoStack.back(), false);
+    undoStack.pop_back();
+    currentRhythm = -1;
+    return true;
+}
+
+bool ChopBloomProcessor::redo()
+{
+    if (redoStack.empty()) return false;
+    undoStack.push_back (getPattern());
+    setPatternInternal (redoStack.back(), false);
+    redoStack.pop_back();
+    currentRhythm = -1;
+    return true;
+}
+
+float ChopBloomProcessor::globalShift() const { return apvts.getRawParameterValue (CbID::pitch)->load(); }
+
+juce::String ChopBloomProcessor::songKey() const
+{
+    int key = -1;
+    bool minor = false;
+    const int chosen = (int) apvts.getRawParameterValue (CbID::keyTarget)->load() - 1;
+    if (chosen >= 0 && apvts.getRawParameterValue (CbID::keyMatch)->load() > 0.5f) { key = chosen % 12; minor = chosen >= 12; }
+    else
+        for (const auto& l : getLoops()->loops)
+            if (l && l->effectiveKey() >= 0)
+            {
+                key = l->effectiveKey() + juce::roundToInt (l->totalShift());
+                minor = l->effectiveMinor();
+                break;
+            }
+    if (key < 0) return "No key";
+    key = ((key + juce::roundToInt (globalShift())) % 12 + 12) % 12;
+    auto name = cb::analysis::keyName (key, false);
+    return name + (minor ? " min" : " maj");
 }
 
 void ChopBloomProcessor::inOrder()
@@ -561,18 +727,18 @@ void ChopBloomProcessor::setAllLocks (bool locked)
 // =================================================================== presets
 void ChopBloomProcessor::setCurrentProgram (int index)
 {
-    if (index >= 0 && index < cb::numFactoryPresets) applyFactoryPreset (index);
+    if (index >= 0 && index < cb::numFactoryPresets()) applyFactoryPreset (index);
 }
 
 const juce::String ChopBloomProcessor::getProgramName (int index)
 {
-    return index >= 0 && index < cb::numFactoryPresets ? cb::factoryPresets[index].name : "";
+    return index >= 0 && index < cb::numFactoryPresets() ? cb::factoryPresets()[(size_t) index].name : "";
 }
 
 void ChopBloomProcessor::applyFactoryPreset (int index)
 {
-    index = juce::jlimit (0, cb::numFactoryPresets - 1, index);
-    const auto& f = cb::factoryPresets[index];
+    index = juce::jlimit (0, cb::numFactoryPresets() - 1, index);
+    const auto& f = cb::factoryPresets()[(size_t) index];
     ++ignoreSliceChanges;
     auto set = [this] (const char* id, float v) {
         if (auto* p = apvts.getParameter (id)) p->setValueNotifyingHost (p->convertTo0to1 (v));
@@ -581,7 +747,8 @@ void ChopBloomProcessor::applyFactoryPreset (int index)
     set (CbID::grid, (float) (f.gridDiv == 4 ? 0 : f.gridDiv == 8 ? 1 : f.gridDiv == 32 ? 3 : 2));
     set (CbID::length, (float) (f.length == 8 ? 0 : f.length == 32 ? 2 : 1));
     set (CbID::sens, f.sens); set (CbID::swing, f.swing); set (CbID::chance, f.chance); set (CbID::nudge, f.nudge);
-    set (CbID::randPitch, f.randPitch); set (CbID::tighten, f.tighten);
+    set (CbID::randPitch, f.randPitch); set (CbID::tighten, f.tight); set (CbID::gate, f.gate);
+    set (CbID::guide, (float) f.guide);
     set (CbID::crushBits, f.crushBits); set (CbID::crushRate, f.crushRate); set (CbID::crushTone, f.crushTone);
     set (CbID::crushLevel, (float) f.crushLevel);
     set (CbID::delayDiv, (float) f.delayDiv); set (CbID::feedback, f.feedback); set (CbID::verb, f.verb);
@@ -611,25 +778,57 @@ void ChopBloomProcessor::applyPatternLayout (const cb::FactoryPreset& f)
     cb::Pattern p;
     const int total = loops->totalSlices();
     juce::Random rng ((juce::int64) f.seed);
-    p.seed = f.seed;
-    const bool ordered = &f == &cb::factoryPresets[0] || &f == &cb::factoryPresets[cb::numFactoryPresets - 1];
     for (int i = 0; i < cb::maxSteps; ++i)
     {
         auto& s = p.steps[(size_t) i];
-        if (total > 0 && ordered) loops->locate (i % total, s.loop, s.slice);
-        else if (total > 0) loops->locate (rng.nextInt (total), s.loop, s.slice);
+        if (total > 0) loops->locate (i % total, s.loop, s.slice);
         else s.slice = i;
-        if (! ordered)
-        {
-            s.on = i % 4 == 0 || rng.nextFloat() > 0.12f;
-            const float r = rng.nextFloat();
-            s.ratchet = r < 0.03f ? 3 : r < 0.12f ? 2 : 1;
-            s.reverse = rng.nextFloat() < 0.05f;
-        }
+    }
+    if (f.rhythm != -2 && total > 0) randomizeInto (p, rng, rndAll);
+    p.seed = f.seed;
+    for (int i = 0; i < cb::maxSteps; ++i)
+    {
+        auto& s = p.steps[(size_t) i];
         if (f.crushEvery > 0 && i % f.crushEvery == f.crushEvery - 1) s.bus = 1;
         if (f.spaceEvery > 0 && i % f.spaceEvery == f.spaceEvery - 1) s.bus = 2;
     }
     setPattern (p);
+    if (f.rhythm >= 0) applyRhythm (f.rhythm);
+}
+
+juce::File ChopBloomProcessor::getShareFolder()
+{
+    auto d = juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("ChopBloom Shared");
+    d.createDirectory();
+    return d;
+}
+
+// A share file is the whole kit: loops (FLAC), markers, sequence and every setting.
+juce::File ChopBloomProcessor::saveShareFile (const juce::String& name, juce::String& problem)
+{
+    waitForRenders (5000);
+    if (getLoops()->isEmpty()) { problem = "Load a loop first."; return {}; }
+    auto state = captureState (true);
+    state.setProperty ("presetName", name, nullptr);
+    const auto f = getShareFolder().getNonexistentChildFile (juce::File::createLegalFileName (name.isEmpty() ? "ChopBloom Kit" : name), ".cbshare");
+    juce::FileOutputStream out (f);
+    if (! out.openedOk()) { problem = "Couldn't write " + f.getFullPathName(); return {}; }
+    juce::GZIPCompressorOutputStream zip (out, 6);
+    state.writeToStream (zip);
+    zip.flush();
+    return f;
+}
+
+bool ChopBloomProcessor::loadShareFile (const juce::File& f)
+{
+    juce::FileInputStream in (f);
+    if (! in.openedOk()) return false;
+    juce::GZIPDecompressorInputStream unzip (in);
+    auto state = juce::ValueTree::readFromStream (unzip);
+    if (! state.isValid() || state.getType().toString() != "ChopBloomState") return false;
+    restoreState (state, true);
+    currentPresetName = f.getFileNameWithoutExtension();
+    return true;
 }
 
 juce::File ChopBloomProcessor::getUserPresetFolder()
@@ -689,6 +888,7 @@ juce::ValueTree ChopBloomProcessor::captureState (bool includeLoops)
         x.setProperty ("on", st.on, nullptr); x.setProperty ("locked", st.locked, nullptr);
         x.setProperty ("reverse", st.reverse, nullptr); x.setProperty ("ratchet", st.ratchet, nullptr);
         x.setProperty ("pitch", st.pitch, nullptr); x.setProperty ("fade", st.fade, nullptr);
+        x.setProperty ("fadeIn", st.fadeIn, nullptr);
         x.setProperty ("bus", st.bus, nullptr);
         pt.appendChild (x, nullptr);
     }
@@ -786,7 +986,7 @@ void ChopBloomProcessor::restoreState (const juce::ValueTree& s, bool includeLoo
         std::vector<int> starts;
         for (auto& t : juce::StringArray::fromTokens (x.getProperty ("slices").toString(), ",", ""))
             if (t.isNotEmpty()) starts.push_back (t.getIntValue());
-        if (! starts.empty() && starts.front() == 0 && starts.back() < l->length()) l->slices = starts;
+        if (! starts.empty() && starts.front() == 0 && starts.back() < l->length()) { l->slices = starts; l->leads.clear(); }
         set->loops[(size_t) slot] = l;
     }
     if (includeLoops) publish (set);
@@ -810,6 +1010,7 @@ void ChopBloomProcessor::restoreState (const juce::ValueTree& s, bool includeLoo
         st.ratchet = juce::jlimit (1, 4, (int) x.getProperty ("ratchet", 1));
         st.pitch = juce::jlimit (-12, 12, (int) x.getProperty ("pitch", 0));
         st.fade = juce::jlimit (0.0f, 1.0f, (float) x.getProperty ("fade", 0.0f));
+        st.fadeIn = juce::jlimit (0.0f, 1.0f, (float) x.getProperty ("fadeIn", 0.0f));
         st.bus = juce::jlimit (0, 2, (int) x.getProperty ("bus", 0));
     }
     setPattern (p);
@@ -835,7 +1036,7 @@ void ChopBloomProcessor::setStateInformation (const void* data, int size)
         if (! s.hasType ("ChopBloomState")) return;
         restoreState (s, true);
         editorWidth = juce::jlimit (800, 2400, (int) s.getProperty ("editorW", 1180));
-        currentProgram = juce::jlimit (0, cb::numFactoryPresets - 1, (int) s.getProperty ("program", 0));
+        currentProgram = juce::jlimit (0, cb::numFactoryPresets() - 1, (int) s.getProperty ("program", 0));
     }
 }
 

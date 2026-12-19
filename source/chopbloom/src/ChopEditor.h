@@ -9,6 +9,7 @@ namespace cbui
 {
 juce::Colour loopColour (int loop);
 juce::Colour busColour (int bus);
+juce::Colour stepColour (float t); // cyan to pink across the sequence
 
 class LookAndFeel : public vbui::LookAndFeel
 {
@@ -55,10 +56,32 @@ private:
     bool dragged = false;
 };
 
-class StepGrid : public juce::Component
+// Loops as glowing orbs, their slices as dots, joined in the order the sequence plays them.
+class Constellation : public juce::Component, public juce::SettableTooltipClient
 {
 public:
-    explicit StepGrid (ChopBloomProcessor& p) : proc (p) {}
+    explicit Constellation (ChopBloomProcessor& p) : proc (p) {}
+    void paint (juce::Graphics&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override { hoverOrb = -1; repaint(); }
+    int playing = -1, selectedStep = 0;
+    std::function<void (int)> onOpen, onAdd, onMenu, onSelectSlot;
+    juce::Point<float> orbCentre (int slot) const;
+    float orbRadius() const { return juce::jmin (getHeight() * 0.13f, 46.0f); }
+    juce::Point<float> dotPos (int slot, int slice, int count) const;
+private:
+    int orbAt (juce::Point<float>) const;
+    std::pair<int, int> dotAt (juce::Point<float>) const;
+    ChopBloomProcessor& proc;
+    int hoverOrb = -1;
+};
+
+class SeqStrip : public juce::Component
+{
+public:
+    explicit SeqStrip (ChopBloomProcessor& p) : proc (p) {}
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
@@ -67,6 +90,20 @@ public:
 private:
     juce::Rectangle<float> cellBounds (int index, int length) const;
     int cellAt (juce::Point<float>, int length) const;
+    ChopBloomProcessor& proc;
+};
+
+class KeyboardView : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    explicit KeyboardView (ChopBloomProcessor& p) : proc (p) {}
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    int litNote = -1;
+private:
+    int numKeys() const;
+    juce::Rectangle<float> keyBounds (int i, bool& black) const;
+    int keyAt (juce::Point<float>) const;
     ChopBloomProcessor& proc;
 };
 
@@ -85,9 +122,9 @@ private:
     cb::Step step;
     juce::ComboBox loopBox;
     juce::TextButton prevSlice { "<" }, nextSlice { ">" }, hear { "Play" }, onBtn { "On" }, lockBtn { "Lock" },
-                     revBtn { "Reverse" }, splitBtn { "Split slice" };
+                     revBtn { "Reverse" }, splitBtn { "Split" };
     juce::TextButton ratchet[4], bus[3];
-    juce::Slider pitch, fade;
+    juce::Slider pitch, fadeIn, fade;
     juce::Label sliceLabel;
 };
 
@@ -112,52 +149,86 @@ public:
     explicit EditorContent (ChopBloomProcessor&);
     void paint (juce::Graphics&) override;
     void resized() override;
+    bool keyPressed (const juce::KeyPress&) override;
     void tick();
     void loadInto (int slot, const juce::File&);
     void showMessage (const juce::String&);
     int slotAt (juce::Point<int>) const;
+    void showTab (int tab);
+    void openLoopEditor (int slot);
+    void closeLoopEditor();
+    bool loadShare (const juce::File&);
 
 private:
-    void refreshTabs();
     void refreshPresetBox();
-    void openSlotMenu (int slot);
+    void refreshRhythmBox();
+    void refreshEditorHeader();
+    void openSlotMenu (int slot, juce::Component* target);
+    void chooseFileFor (int slot);
     void selectSlot (int slot);
     void selectStep (int i);
+    void stepPreset (int delta);
+    void updateVisibility();
+    void afterPatternChange();
 
     ChopBloomProcessor& proc;
-    juce::ComboBox presetBox;
-    juce::TextButton prevPreset { "<" }, nextPreset { ">" }, savePreset { "Save" };
+    int tab = 0;
+    bool loopEditor = false;
+
+    // top bar
+    DragHandle dragHandle;
+    juce::TextButton dragMenu { juce::String::fromUTF8 ("\xe2\x96\xbe") };
+    juce::TextButton randomBtn { "RANDOMIZE" }, rndSamples { "Samples" }, rndSlices { "Slices" };
     juce::TextButton playBtn { "PLAY" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> playAtt;
     juce::Slider tempo;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> tempoAtt;
-    Knob volume;
+    juce::ComboBox guideBox, keyBox;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> guideAtt, keyTargetAtt;
+    juce::Label songKey;
+    Knob pitchKnob, volume;
 
-    juce::TextButton tabs[cb::maxLoops], tabMenus[cb::maxLoops];
+    // stage
+    Constellation stage;
+    Knob gate, nudge, chance, tight, randPitch;
+    juce::TextButton backBtn { "< Back" }, loopMenuBtn { "Loop options" };
+    juce::Label loopTitle;
     WaveView wave;
-    juce::ComboBox modeBox, gridBox, lengthBox, timeBox;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> modeAtt, gridAtt, lengthAtt, timeAtt;
+    juce::ComboBox modeBox, gridBox;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> modeAtt, gridAtt;
     juce::Slider sens, count;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> sensAtt, countAtt;
     juce::TextButton keyBtn { "KEY MATCH" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> keyAtt;
 
-    juce::TextButton shuffleBtn { "SHUFFLE" }, orderBtn { "In order" }, lockAll { "Lock all" }, unlockAll { "Unlock all" };
-    StepGrid grid;
+    // bottom tabs
+    juce::TextButton tabBtns[3];
+    juce::TextButton prevRhythm { "<" }, nextRhythm { ">" }, sparkle { juce::String::fromUTF8 ("\xe2\x9c\xa6") }, rndClear { "Rnd / Clear" },
+                     lockAll { "Lock all" }, unlockAll { "Unlock" };
+    juce::ComboBox rhythmBox, lengthBox;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> lengthAtt;
+    SeqStrip strip;
     StepPanel panel;
-    Knob chance, nudge, randPitch, tighten, swing;
-    Knob bits, rate, tone, crushLevel, feedback, verb, spaceLevel;
-    DragHandle dragHandle;
-    juce::ComboBox barsBox;
-    juce::TextButton saveWav { "Save WAV" };
+    KeyboardView keys;
+    Knob swing, bits, rate, tone, crushLevel, feedback, verb, spaceLevel;
+    juce::ComboBox timeBox;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> timeAtt;
+
+    // bottom bar
+    juce::TextButton prevPreset { "<" }, nextPreset { ">" }, savePreset { "Save" }, shareBtn { "Share" },
+                     undoBtn { "Undo" }, redoBtn { "Redo" }, clearAllBtn { "Clear All" };
+    juce::TextButton presetBtn;
+    juce::ComboBox filterBox;
+    int userIndex = -1;
+    void openPresetMenu();
     juce::Label message;
 
-    int lastStep = -2, lastPatternVersion = -1, messageTicks = 0, lastNotice = 0;
+    int lastStep = -2, lastPatternVersion = -1, messageTicks = 0, lastNotice = 0, lastNote = -2, lastRhythm = -9;
     double lastTarget = 0;
     float lastPos = -2;
     const cb::LoopSet* lastLoops = nullptr;
-    juce::String shownPreset;
-    juce::Array<juce::File> userPresets;
+    juce::String shownPreset, shownKey;
+    juce::Array<juce::File> userPresets, shareFiles;
 };
 } // namespace cbui
 
@@ -170,6 +241,7 @@ public:
     void resized() override;
     bool isInterestedInFileDrag (const juce::StringArray&) override;
     void filesDropped (const juce::StringArray&, int x, int y) override;
+    cbui::EditorContent& getContent() { return content; }
     static constexpr int baseW = 1180, baseH = 720;
 private:
     void timerCallback() override;

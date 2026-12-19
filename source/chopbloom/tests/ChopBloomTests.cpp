@@ -106,25 +106,25 @@ int main (int argc, char** argv)
         {
             ChopBloomProcessor fresh;
             CHECK (fresh.getLoops()->isEmpty(), "no loops built in");
-            for (int i = 0; i < cb::numFactoryPresets; ++i) fresh.setCurrentProgram (i);
+            for (int i = 0; i < cb::numFactoryPresets(); ++i) fresh.setCurrentProgram (i);
             CHECK (fresh.getLoops()->isEmpty(), "presets don't load audio");
         }
-        for (int i = 0; i < cb::numFactoryPresets; ++i)
+        for (int i = 0; i < cb::numFactoryPresets(); ++i)
         {
             ChopBloomProcessor p;
             p.prepareToPlay (fs, 512);
             loadTestLoops (p, { 0, 4 });
             const auto before = p.getLoops()->loops[0]->original;
             p.setCurrentProgram (i);
-            CHECK (p.getLoops()->loops[0]->original == before && ! p.getLoops()->loops[2], juce::String ("keeps your loops: ") + cb::factoryPresets[i].name);
+            CHECK (p.getLoops()->loops[0]->original == before && ! p.getLoops()->loops[2], juce::String ("keeps your loops: ") + cb::factoryPresets()[(size_t) (i)].name);
             setParam (p, CbID::play, 1);
             juce::AudioBuffer<float> b (2, (int) fs * 3);
             run (p, b, 512);
             const bool empty = p.getLoops()->isEmpty();
             const float pk = b.getMagnitude (0, b.getNumSamples());
-            CHECK (allFinite (b), juce::String ("finite: ") + cb::factoryPresets[i].name);
-            CHECK (pk < 1.0f, juce::String ("under 0 dBFS: ") + cb::factoryPresets[i].name);
-            CHECK (! empty && pk > 0.02f, juce::String ("makes sound: ") + cb::factoryPresets[i].name);
+            CHECK (allFinite (b), juce::String ("finite: ") + cb::factoryPresets()[(size_t) (i)].name);
+            CHECK (pk < 1.0f, juce::String ("under 0 dBFS: ") + cb::factoryPresets()[(size_t) (i)].name);
+            CHECK (! empty && pk > 0.02f, juce::String ("makes sound: ") + cb::factoryPresets()[(size_t) (i)].name);
         }
     }
 
@@ -176,7 +176,7 @@ int main (int argc, char** argv)
         std::cout << "[4] sequencer timing follows the tempo\n";
         ChopBloomProcessor p;
         p.prepareToPlay (fs, 256);
-        p.setCurrentProgram (cb::numFactoryPresets - 1); // empty
+        p.setCurrentProgram (0); // Init: in order, no effects
         auto f = writeWav (clicks (fs, 1), fs, "chopbloom_click.wav");
         CHECK (p.loadFile (0, f).isEmpty(), "load wav");
         setParam (p, CbID::sliceMode, cb::count); setParam (p, CbID::count, 2);
@@ -256,7 +256,7 @@ int main (int argc, char** argv)
     { // 7
         std::cout << "[7] project save and restore, including your own audio\n";
         ChopBloomProcessor a;
-        a.setCurrentProgram (cb::numFactoryPresets - 1);
+        a.setCurrentProgram (0);
         auto f = writeWav (clicks (fs, 8), fs, "chopbloom_8clicks.wav");
         CHECK (a.loadFile (1, f).isEmpty(), "load");
         loadTestLoops (a, { 2 }); // slot 0
@@ -321,7 +321,7 @@ int main (int argc, char** argv)
         }
         r.reset();
         f.deleteFile();
-        ChopBloomProcessor e; e.setCurrentProgram (cb::numFactoryPresets - 1);
+        ChopBloomProcessor e; e.setCurrentProgram (0);
         CHECK (! e.renderToFile (2, problem).existsAsFile() && problem.isNotEmpty(), "no loop gives a message");
     }
 
@@ -339,7 +339,7 @@ int main (int argc, char** argv)
     { // 12
         std::cout << "[12] loops stretch to the song tempo and keep their pitch\n";
         ChopBloomProcessor p;
-        p.setCurrentProgram (cb::numFactoryPresets - 1);
+        p.setCurrentProgram (0);
         setParam (p, CbID::bpm, 120);
         auto f = writeWav (sine (fs, 440, 4.0), fs, "chopbloom tone 60 bpm.wav");
         CHECK (p.loadFile (0, f).isEmpty(), "load");
@@ -373,7 +373,7 @@ int main (int argc, char** argv)
         // the sequencer lands on the grid after stretching a 2-bar loop from 100 to 120 BPM
         ChopBloomProcessor q;
         q.prepareToPlay (fs, 256);
-        q.setCurrentProgram (cb::numFactoryPresets - 1);
+        q.setCurrentProgram (0);
         setParam (q, CbID::bpm, 120);
         auto clicksFile = writeWav (clicks (fs, 1), fs, "chopbloom grid 60 bpm.wav"); // one click per 2 s loop
         q.loadFile (0, clicksFile);
@@ -411,6 +411,174 @@ int main (int argc, char** argv)
     }
 
     if (argc > 1)
+    { // 14
+        std::cout << "[14] guide, randomize modes, pattern library, clear, undo, pitch, key, gate, tight, fades, share\n";
+        CHECK (cb::numFactoryPresets() == 100, "100 factory presets");
+        {
+            juce::StringArray names;
+            for (const auto& f : cb::factoryPresets()) names.addIfNotAlreadyThere (f.name);
+            CHECK (names.size() == 100, "preset names are unique");
+        }
+        ChopBloomProcessor p;
+        p.prepareToPlay (fs, 512);
+        p.setCurrentProgram (0);
+        loadTestLoops (p, { 0, 4, 6 });
+        p.waitForRenders (20000);
+        const auto loops = p.getLoops();
+        CHECK (loops->loops[0]->leads.size() == loops->loops[0]->slices.size()
+               && loops->loops[0]->punch.size() == loops->loops[0]->slices.size(), "each slice is measured (lead-in and punch)");
+
+        // Guide: its 'x' steps always play and get the punchiest slices
+        setParam (p, CbID::guide, 1);
+        setParam (p, CbID::length, 1);
+        std::vector<std::pair<float, int>> byPunch;
+        for (int l = 0; l < cb::maxLoops; ++l)
+            if (const auto& loop = loops->loops[(size_t) l])
+                for (int i = 0; i < loop->numSlices(); ++i) byPunch.push_back ({ loop->punch[(size_t) i], loops->globalIndex (l, i) });
+        std::sort (byPunch.begin(), byPunch.end(), [] (auto& a, auto& b) { return a.first > b.first; });
+        const int punchy = juce::jmax (1, (int) byPunch.size() / 3);
+        bool guideOk = true;
+        for (int round = 0; round < 20; ++round)
+        {
+            p.randomize (ChopBloomProcessor::rndAll);
+            const auto pat = p.getPattern();
+            for (int i = 0; i < 16; ++i)
+                if (cb::guides[1].steps[i] == 'x')
+                {
+                    const auto& s = pat.steps[(size_t) i];
+                    const int gi = loops->globalIndex (s.loop, s.slice);
+                    bool top = false;
+                    for (int k = 0; k < punchy; ++k) top |= byPunch[(size_t) k].second == gi;
+                    guideOk &= s.on && top;
+                }
+        }
+        CHECK (guideOk, "Kick guide: main hits always play, on the punchiest slices");
+        setParam (p, CbID::guide, 0);
+
+        // randomize one part at a time
+        auto before = p.getPattern();
+        p.randomize (ChopBloomProcessor::rndSlices);
+        auto after = p.getPattern();
+        bool rhythmKept = true, loopKept = true;
+        for (int i = 0; i < cb::maxSteps; ++i)
+        {
+            rhythmKept &= before.steps[(size_t) i].on == after.steps[(size_t) i].on && before.steps[(size_t) i].ratchet == after.steps[(size_t) i].ratchet;
+            loopKept &= before.steps[(size_t) i].loop == after.steps[(size_t) i].loop;
+        }
+        CHECK (rhythmKept && loopKept, "Randomize Slices keeps the rhythm and the loops");
+        before = after;
+        p.randomize (ChopBloomProcessor::rndSamples);
+        after = p.getPattern();
+        int moved = 0;
+        rhythmKept = true;
+        for (int i = 0; i < 16; ++i)
+        {
+            moved += before.steps[(size_t) i].loop != after.steps[(size_t) i].loop;
+            rhythmKept &= before.steps[(size_t) i].on == after.steps[(size_t) i].on;
+        }
+        CHECK (moved == 16 && rhythmKept, "Randomize Samples moves every step to another loop, rhythm kept");
+
+        // pattern library
+        const auto slicesBefore = p.getPattern();
+        p.applyRhythm (2); // Four on the Floor
+        auto pat = p.getPattern();
+        bool libOk = true;
+        for (int i = 0; i < 16; ++i)
+            libOk &= pat.steps[(size_t) i].on == (cb::rhythms[2].steps[i] != '.')
+                  && pat.steps[(size_t) i].slice == slicesBefore.steps[(size_t) i].slice;
+        CHECK (libOk && p.currentRhythm == 2, "pattern library sets the rhythm and keeps slice choices");
+        p.applyRhythm (14); // Reverse Tails
+        pat = p.getPattern();
+        bool hasRev = false;
+        for (int i = 0; i < 16; ++i) hasRev |= pat.steps[(size_t) i].reverse;
+        CHECK (hasRev, "rhythms can reverse steps");
+        p.randomize (ChopBloomProcessor::rndPitch);
+        p.clearPart (ChopBloomProcessor::clrPitch);
+        pat = p.getPattern();
+        bool flat = true;
+        for (const auto& st : pat.steps) flat &= st.pitch == 0;
+        CHECK (flat, "Clear Pitch");
+
+        // undo / redo
+        juce::Thread::sleep (400);
+        const auto snap = p.getPattern();
+        auto st = snap.steps[3]; st.pitch = 7; p.setStep (3, st);
+        st.pitch = 9; p.setStep (3, st); // quick second edit joins the first
+        CHECK (p.undo() && p.getPattern().steps[3].pitch == snap.steps[3].pitch, "one undo reverts a quick run of edits");
+        CHECK (p.redo() && p.getPattern().steps[3].pitch == 9, "redo");
+
+        // fade in survives save/restore
+        st = p.getPattern().steps[5]; st.fadeIn = 0.4f; st.fade = 0.3f; p.setStep (5, st);
+        {
+            ChopBloomProcessor q;
+            juce::MemoryBlock mb;
+            p.getStateInformation (mb);
+            q.setStateInformation (mb.getData(), (int) mb.getSize());
+            CHECK (std::abs (q.getPattern().steps[5].fadeIn - 0.4f) < 0.001f && std::abs (q.getPattern().steps[5].fade - 0.3f) < 0.001f,
+                   "fade in and fade out are saved");
+        }
+
+        // gate shortens hits
+        auto energy = [&] (float gateValue) {
+            ChopBloomProcessor q;
+            q.prepareToPlay (fs, 512);
+            q.setCurrentProgram (0);
+            loadTestLoops (q, { 4 });
+            q.waitForRenders (20000);
+            setParam (q, CbID::gate, gateValue);
+            setParam (q, CbID::play, 1);
+            juce::AudioBuffer<float> b (2, (int) fs * 2);
+            run (q, b, 512);
+            return b.getRMSLevel (0, 0, b.getNumSamples());
+        };
+        const float full = energy (1.0f), gated = energy (0.25f);
+        CHECK (gated < full * 0.85f, "Gate shortens the slices (" + juce::String (gated / full, 2) + ")");
+
+        // global pitch and key target, without speed change
+        {
+            ChopBloomProcessor q;
+            q.prepareToPlay (fs, 512);
+            q.setCurrentProgram (0);
+            setParam (q, CbID::bpm, 120);
+            CHECK (q.loadFile (0, writeWav (sine (fs, 220, 4.0), fs, "chopbloom pitch 120 bpm.wav")).isEmpty(), "load tone");
+            q.waitForRenders (20000);
+            const int len0 = q.getLoops()->loops[0]->playLength();
+            setParam (q, CbID::pitch, 12);
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (400);
+            q.waitForRenders (20000);
+            const auto l = q.getLoops()->loops[0];
+            CHECK (std::abs (frequency (*l->audio, fs) - 440.0) < 8.0, "Pitch +12 doubles the pitch (" + juce::String (frequency (*l->audio, fs), 1) + " Hz)");
+            CHECK (std::abs (l->playLength() - len0) < 64, "Pitch keeps the length");
+
+            ChopBloomProcessor k;
+            k.prepareToPlay (fs, 512);
+            k.setCurrentProgram (0);
+            loadTestLoops (k, { 4, 6 }); // Fm and Gm
+            setParam (k, CbID::keyMatch, 1);
+            setParam (k, CbID::keyTarget, 1 + 12 + 2); // D minor
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+            k.waitForRenders (20000);
+            bool inKey = true;
+            for (const auto& x : k.getLoops()->loops)
+                if (x && x->effectiveKey() >= 0) inKey &= ((x->effectiveKey() + (x->effectiveMinor() ? 3 : 0) + juce::roundToInt (x->totalShift())) % 12 + 12) % 12 == 5; // D minor or its relative F major
+            CHECK (inKey, "Key target moves every tonal loop to D minor (or F major)");
+            CHECK (k.songKey().startsWith ("D") && k.songKey().endsWith ("min"), "song key shows " + k.songKey());
+        }
+
+        // share file round trip, then Clear All
+        juce::String problem;
+        const auto shareFile = p.saveShareFile ("ChopBloom test kit", problem);
+        CHECK (shareFile.existsAsFile() && shareFile.hasFileExtension ("cbshare"), "share file saved " + problem);
+        const auto patBefore = p.getPattern();
+        const int slicesTotal = p.getLoops()->totalSlices();
+        p.clearAll();
+        CHECK (p.getLoops()->isEmpty(), "Clear All removes the loops");
+        CHECK (p.loadShareFile (shareFile), "share file opens");
+        CHECK (p.getLoops()->totalSlices() == slicesTotal && p.getPattern().steps[5].fadeIn > 0.3f
+               && p.getPattern().steps[3].pitch == patBefore.steps[3].pitch, "share file brings back loops, slices and steps");
+        shareFile.deleteFile();
+    }
+
     { // 11
         std::cout << "[11] editor snapshots\n";
         juce::File dir (juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]));
@@ -433,6 +601,25 @@ int main (int argc, char** argv)
             out.deleteFile();
             juce::FileOutputStream os (out);
             CHECK (png.writeImageToStream (img, os), "snapshot written");
+        }
+        {
+            p.editorWidth = 1180;
+            std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+            auto* ce = dynamic_cast<ChopBloomEditor*> (ed.get());
+            CHECK (ce != nullptr, "editor type");
+            if (auto* t = dynamic_cast<juce::Timer*> (ed.get())) t->stopTimer();
+            auto shot = [&] (const juce::String& name) {
+                ce->getContent().tick();
+                auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+                auto out = dir.getChildFile ("ChopBloom_" + name + ".png");
+                out.deleteFile();
+                juce::FileOutputStream os (out);
+                juce::PNGImageFormat png;
+                CHECK (png.writeImageToStream (img, os), "snapshot " + name);
+            };
+            ce->getContent().showTab (1); shot ("Keyboard");
+            ce->getContent().showTab (2); shot ("Effects");
+            ce->getContent().showTab (0); ce->getContent().openLoopEditor (1); shot ("LoopEditor");
         }
     }
 

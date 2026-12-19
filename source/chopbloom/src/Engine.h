@@ -32,6 +32,8 @@ struct Loop
     double renderedRatio = 1.0; // what `audio` holds: length ratio and shift
     float renderedShift = 0;
     bool clamped = false;  // the tempo change was more than 2x, so it was limited
+    std::vector<int> leads;    // per slice: samples of quiet before its hit (original coords)
+    std::vector<float> punch;  // per slice: low-end hit strength, used by the Guide
 
     int length() const { return original ? original->getNumSamples() : 0; }
     int playLength() const { return audio ? audio->getNumSamples() : 0; }
@@ -63,7 +65,8 @@ struct Step
     bool on = true, locked = false, reverse = false;
     int ratchet = 1; // 1..4 hits in the step
     int pitch = 0;   // semitones, -12..12
-    float fade = 0;  // 0..1 of the voice length
+    float fade = 0;  // fade out, 0..1 of the voice length
+    float fadeIn = 0; // fade in, 0..1 of the voice length
     int bus = 0;     // 0 dry, 1 Crush, 2 Space
 };
 
@@ -76,7 +79,9 @@ struct Pattern
 struct Params
 {
     int length = 16;
-    float swing = 0, chance = 1, nudge = 0, randPitch = 0, tighten = 0, volumeDb = 0;
+    float swing = 0, chance = 1, nudge = 0, randPitch = 0, volumeDb = 0;
+    float gate = 1;  // 1 = slices play until the next hit, lower = shorter
+    float tight = 0; // trims the quiet lead-in before each slice's hit
     float crushBits = 0.5f, crushRate = 0.3f, crushTone = 0.7f, crushLevelDb = 0;
     int delayDiv = 2;
     float feedback = 0.35f, verb = 0.5f, spaceLevelDb = 0;
@@ -93,7 +98,9 @@ namespace analysis
                             int count, int gridDiv, int beats);
     void guessTempo (Loop&);      // sets bpm/beats from the length (and the name, if it has one)
     void detectKey (Loop&);       // sets key/minor, or key = -1
-    void matchKeys (LoopSet&, bool enabled);
+    // target: -1 = the first loop that has a key, 0..11 major, 12..23 minor
+    void matchKeys (LoopSet&, bool enabled, int target = -1);
+    void measureSlices (Loop&); // fills leads and punch
     int snapToZero (const juce::AudioBuffer<float>&, int pos, int radius);
     juce::String keyName (int key, bool minor);
 }
@@ -115,6 +122,7 @@ public:
     int currentStep = -1;
     int lastLoop = -1;
     float lastPos = -1; // 0..1 of the last loop that sounded
+    int lastNote = -1;  // last MIDI note played, for the keyboard view
 
     double sampleRate() const { return sr; }
 
@@ -130,7 +138,7 @@ private:
     };
 
     void startVoice (int loop, int slice, int offset, double semis, bool reverse, int bus, float gain,
-                     int lengthLimit, float fade, bool seq, int note);
+                     int lengthLimit, float fade, bool seq, int note, float fadeIn = 0);
     void chokeSequencer (int offset);
     void runSequencer (int numSamples, const TimeInfo& t);
     void renderVoices (int from, int to);

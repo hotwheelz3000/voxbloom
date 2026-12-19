@@ -274,11 +274,37 @@ void detectKey (Loop& l)
     if (best < 0.6) { l.key = -1; l.minor = false; }
 }
 
-void matchKeys (LoopSet& set, bool enabled)
+void measureSlices (Loop& l)
+{
+    l.leads.assign ((size_t) l.numSlices(), 0);
+    l.punch.assign ((size_t) l.numSlices(), 0.0f);
+    if (! l.original) return;
+    const auto& a = *l.original;
+    const float k = 1.0f - std::exp (-2.0f * (float) kPi * 150.0f / (float) l.sourceRate); // low-pass for "kick-ness"
+    for (int i = 0; i < l.numSlices(); ++i)
+    {
+        const int s0 = l.sliceStart (i), s1 = l.sliceEnd (i);
+        float peak = 0;
+        for (int p = s0; p < s1; ++p) peak = juce::jmax (peak, std::abs (monoAt (a, p)));
+        int lead = 0;
+        if (peak > 1.0e-4f)
+            for (int p = s0; p < s1; ++p)
+                if (std::abs (monoAt (a, p)) >= peak * 0.1f) { lead = juce::jmax (0, p - s0 - (int) (l.sourceRate * 0.001)); break; }
+        l.leads[(size_t) i] = juce::jmin (lead, (s1 - s0) / 2);
+        float lp = 0, energy = 0;
+        const int end = juce::jmin (s1, s0 + lead + (int) (l.sourceRate * 0.06));
+        for (int p = s0 + lead; p < end; ++p) { lp += k * (monoAt (a, p) - lp); energy += lp * lp; }
+        l.punch[(size_t) i] = energy;
+    }
+}
+
+void matchKeys (LoopSet& set, bool enabled, int chosen)
 {
     int target = -1;
-    for (auto& l : set.loops)
-        if (l && l->effectiveKey() >= 0) { target = (l->effectiveKey() + (l->effectiveMinor() ? 3 : 0)) % 12; break; }
+    if (chosen >= 0) target = (chosen % 12 + (chosen >= 12 ? 3 : 0)) % 12;
+    else
+        for (auto& l : set.loops)
+            if (l && l->effectiveKey() >= 0) { target = (l->effectiveKey() + (l->effectiveMinor() ? 3 : 0)) % 12; break; }
     for (auto& l : set.loops)
     {
         if (! l) continue;
@@ -349,7 +375,7 @@ void Engine::setLoops (std::shared_ptr<const LoopSet> set)
 void Engine::audition (int loop, int slice) { auditionLoop = loop; auditionSlice = slice; }
 
 void Engine::startVoice (int loop, int slice, int offset, double semis, bool reverse, int bus, float gain,
-                         int lengthLimit, float fade, bool seq, int note)
+                         int lengthLimit, float fade, bool seq, int note, float fadeIn)
 {
     juce::ignoreUnused (offset);
     if (! loops || loop < 0 || loop >= maxLoops) return;
@@ -367,7 +393,8 @@ void Engine::startVoice (int loop, int slice, int offset, double semis, bool rev
     v->active = true;
     v->audio = l->audio.get();
     v->loop = loop;
-    v->start = juce::jlimit (0, l->playLength() - 2, l->toPlay (l->sliceStart (slice)));
+    const int lead = seq && slice < (int) l->leads.size() ? (int) (l->leads[(size_t) slice] * prm.tight) : 0;
+    v->start = juce::jlimit (0, l->playLength() - 2, l->toPlay (l->sliceStart (slice) + lead));
     v->end = juce::jlimit (v->start + 2, l->playLength(), l->toPlay (l->sliceEnd (slice)));
     v->rate = std::pow (2.0, semis / 12.0) * l->sourceRate / sr;
     v->reverse = reverse;
@@ -378,7 +405,8 @@ void Engine::startVoice (int loop, int slice, int offset, double semis, bool rev
     v->note = note;
     const int natural = (int) ((v->end - v->start) / v->rate);
     v->length = juce::jmax (8, juce::jmin (natural, lengthLimit));
-    v->fadeIn = juce::jmin (v->length / 4, juce::jmax (16, (int) (sr * 0.0007)));
+    v->fadeIn = juce::jmax (juce::jmin (v->length / 4, juce::jmax (16, (int) (sr * 0.0007))), (int) (fadeIn * v->length));
+    v->fadeIn = juce::jmax (1, juce::jmin (v->fadeIn, v->length));
     v->fadeOut = juce::jmax (juce::jmin (v->length / 2, (int) (sr * 0.0015)), (int) (fade * v->length));
     v->fadeOut = juce::jmax (1, juce::jmin (v->fadeOut, v->length));
     lastLoop = loop;
@@ -517,7 +545,7 @@ void Engine::process (juce::AudioBuffer<float>& out, const juce::MidiBuffer& mid
         {
             if (m.samplePosition < done || m.samplePosition >= done + n || numEv >= 200) continue;
             const auto msg = m.getMessage();
-            if (msg.isNoteOn()) evs[numEv++] = { m.samplePosition - done, 1, 0, 0, msg.getNoteNumber(), msg.getFloatVelocity() };
+            if (msg.isNoteOn()) { evs[numEv++] = { m.samplePosition - done, 1, 0, 0, msg.getNoteNumber(), msg.getFloatVelocity() }; lastNote = msg.getNoteNumber(); }
             else if (msg.isNoteOff()) evs[numEv++] = { m.samplePosition - done, 2, 0, 0, msg.getNoteNumber(), 0 };
         }
 
@@ -585,9 +613,9 @@ void Engine::process (juce::AudioBuffer<float>& out, const juce::MidiBuffer& mid
                 if (pitchDraw < prm.randPitch) semis += jumps[pick];
                 const int hits = juce::jlimit (1, 4, s.ratchet);
                 const double stepLen = 0.25 / perSample;
-                const int limit = prm.tighten > 0.001f ? (int) (stepLen / hits * (1.0 - 0.85 * prm.tighten)) : (1 << 30);
+                const int limit = prm.gate < 0.995f ? juce::jmax (64, (int) (stepLen / hits * prm.gate)) : (1 << 30);
                 chokeSequencer (pos);
-                startVoice (s.loop, s.slice, pos, semis, s.reverse, s.bus, 0.85f, limit, s.fade, true, -1);
+                startVoice (s.loop, s.slice, pos, semis, s.reverse, s.bus, 0.85f, limit, s.fade, true, -1, s.fadeIn);
             }
             else if (ev.kind == 1)
             {

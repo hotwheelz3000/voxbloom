@@ -18,7 +18,11 @@ namespace CbID
     static constexpr const char* chance    = "chance";
     static constexpr const char* nudge     = "nudge";
     static constexpr const char* randPitch = "randPitch";
-    static constexpr const char* tighten   = "tighten";
+    static constexpr const char* tighten   = "tighten";   // shown as "Tight": trims the quiet before each hit
+    static constexpr const char* gate      = "gate";
+    static constexpr const char* pitch     = "pitch";
+    static constexpr const char* guide     = "guide";
+    static constexpr const char* keyTarget = "keyTarget";
     static constexpr const char* crushBits = "crushBits";
     static constexpr const char* crushRate = "crushRate";
     static constexpr const char* crushTone = "crushTone";
@@ -55,7 +59,7 @@ public:
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override { return 4.0; }
 
-    int getNumPrograms() override { return cb::numFactoryPresets; }
+    int getNumPrograms() override { return cb::numFactoryPresets(); }
     int getCurrentProgram() override { return currentProgram; }
     void setCurrentProgram (int index) override;
     const juce::String getProgramName (int index) override;
@@ -88,9 +92,22 @@ public:
     cb::Pattern getPattern() const;
     void setPattern (const cb::Pattern&);
     void setStep (int index, const cb::Step&);
-    void shuffle();
+    enum RandomWhat { rndAll = 0, rndRhythm, rndSlices, rndSamples, rndPitch, rndRatchets };
+    enum ClearWhat { clrPitch = 0, clrRatchets, clrFades, clrBuses, clrReverse, clrAllOn };
+    void shuffle() { randomize (rndAll); }
+    void randomize (int what);
+    void clearPart (int what);
+    void applyRhythm (int index);           // pattern library entry, keeps slice choices
+    int currentRhythm = -1;
     void inOrder();
     void setAllLocks (bool locked);
+    void clearAll();                        // removes every loop and resets the sequence
+    bool undo();
+    bool redo();
+    bool canUndo() const { return ! undoStack.empty(); }
+    bool canRedo() const { return ! redoStack.empty(); }
+    juce::String songKey() const;           // e.g. "D min", after Key Match and Pitch
+    float globalShift() const;
     std::atomic<int> patternVersion { 0 };
 
     // ---------------- presets
@@ -99,7 +116,10 @@ public:
     juce::Array<juce::File> getUserPresets() const;
     bool saveUserPreset (const juce::String& name);
     bool loadUserPreset (const juce::File&);
-    juce::String currentPresetName { "Fresh Chop" };
+    juce::String currentPresetName { "Init" };
+    juce::File saveShareFile (const juce::String& name, juce::String& problem);
+    bool loadShareFile (const juce::File&);
+    static juce::File getShareFolder();
     void applyPatternLayout (const cb::FactoryPreset&);
 
     // ---------------- export
@@ -108,7 +128,7 @@ public:
     int dragBars = 2;
 
     // ---------------- UI feedback
-    std::atomic<int> uiStep { -1 }, uiLoop { -1 };
+    std::atomic<int> uiStep { -1 }, uiLoop { -1 }, uiNote { -1 };
     std::atomic<float> uiPos { -1.0f };
     std::atomic<double> hostBpm { 0.0 };
     int editorWidth = 1180, editorHeight = 720;
@@ -156,6 +176,11 @@ private:
     double lastTarget = 0, pendingTarget = 0;
     int stableTicks = 0;
     void clampPattern (cb::Pattern&, const cb::LoopSet&) const;
+    void setPatternInternal (const cb::Pattern&, bool recordUndo);
+    void randomizeInto (cb::Pattern&, juce::Random&, int what) const;
+    std::vector<cb::Pattern> undoStack, redoStack;
+    juce::uint32 lastUndoPush = 0;
+    float lastPitch = 0;
     cb::Params currentParams() const;
     juce::ValueTree captureState (bool includeLoops);
     void restoreState (const juce::ValueTree&, bool includeLoops);
