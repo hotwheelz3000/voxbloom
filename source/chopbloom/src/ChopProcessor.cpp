@@ -2,6 +2,7 @@
 #include "ChopProcessor.h"
 #include "ChopEditor.h"
 #include "DemoLoops.h"
+#include <mutex>
 
 using APVTS = juce::AudioProcessorValueTreeState;
 
@@ -158,6 +159,34 @@ std::shared_ptr<cb::Loop> ChopBloomProcessor::makeLoop (juce::AudioBuffer<float>
     return l;
 }
 
+// Built-in loops are synthesized and analysed once per session, then shared.
+std::shared_ptr<cb::Loop> ChopBloomProcessor::makeDemoLoop (int demoId) const
+{
+    static std::mutex lock;
+    static std::array<std::shared_ptr<const cb::Loop>, cb::demo::count> prototypes;
+    demoId = juce::jlimit (0, cb::demo::count - 1, demoId);
+    std::shared_ptr<const cb::Loop> proto;
+    {
+        const std::lock_guard<std::mutex> guard (lock);
+        if (! prototypes[(size_t) demoId])
+        {
+            auto l = std::make_shared<cb::Loop>();
+            l->audio = std::make_shared<const juce::AudioBuffer<float>> (cb::demo::make (demoId));
+            l->sourceRate = cb::demo::rate;
+            l->name = cb::demo::loops[demoId].name;
+            l->demoId = demoId;
+            l->bpm = cb::demo::loops[demoId].bpm;
+            l->beats = cb::demo::loops[demoId].bars * 4;
+            cb::analysis::detectKey (*l);
+            prototypes[(size_t) demoId] = l;
+        }
+        proto = prototypes[(size_t) demoId];
+    }
+    auto l = std::make_shared<cb::Loop> (*proto);
+    sliceLoop (*l);
+    return l;
+}
+
 void ChopBloomProcessor::publish (std::shared_ptr<cb::LoopSet> set)
 {
     cb::analysis::matchKeys (*set, apvts.getRawParameterValue (CbID::keyMatch)->load() > 0.5f);
@@ -206,11 +235,7 @@ juce::String ChopBloomProcessor::loadFile (int slot, const juce::File& file)
 
 void ChopBloomProcessor::loadDemo (int slot, int demoId)
 {
-    auto loop = makeLoop (cb::demo::make (demoId), cb::demo::rate, cb::demo::loops[juce::jlimit (0, cb::demo::count - 1, demoId)].name);
-    loop->demoId = demoId;
-    loop->bpm = cb::demo::loops[demoId].bpm;
-    loop->beats = cb::demo::loops[demoId].bars * 4;
-    sliceLoop (*loop);
+    auto loop = makeDemoLoop (demoId);
     auto set = std::make_shared<cb::LoopSet> (*getLoops());
     set->loops[(size_t) juce::jlimit (0, cb::maxLoops - 1, slot)] = loop;
     publish (set);
@@ -395,12 +420,7 @@ void ChopBloomProcessor::applyFactoryPreset (int index)
     for (int i = 0; i < cb::maxLoops; ++i)
     {
         if (f.loops[i] < 0) continue;
-        auto l = makeLoop (cb::demo::make (f.loops[i]), cb::demo::rate, cb::demo::loops[f.loops[i]].name);
-        l->demoId = f.loops[i];
-        l->bpm = cb::demo::loops[f.loops[i]].bpm;
-        l->beats = cb::demo::loops[f.loops[i]].bars * 4;
-        sliceLoop (*l);
-        loops->loops[(size_t) i] = l;
+        loops->loops[(size_t) i] = makeDemoLoop (f.loops[i]);
     }
     publish (loops);
 
@@ -550,8 +570,7 @@ void ChopBloomProcessor::restoreState (const juce::ValueTree& s)
         std::shared_ptr<cb::Loop> l;
         if (demo >= 0 && demo < cb::demo::count)
         {
-            l = makeLoop (cb::demo::make (demo), cb::demo::rate, cb::demo::loops[demo].name);
-            l->demoId = demo;
+            l = makeDemoLoop (demo);
         }
         else if (auto* mb = x.getProperty ("audio").getBinaryData(); mb != nullptr && mb->getSize() > 0)
         {

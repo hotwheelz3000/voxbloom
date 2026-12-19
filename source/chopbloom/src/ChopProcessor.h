@@ -112,6 +112,7 @@ private:
     void publish (std::shared_ptr<cb::LoopSet> set);
     void sliceLoop (cb::Loop&) const;
     std::shared_ptr<cb::Loop> makeLoop (juce::AudioBuffer<float> audio, double rate, const juce::String& name) const;
+    std::shared_ptr<cb::Loop> makeDemoLoop (int demoId) const;
     void clampPattern (cb::Pattern&, const cb::LoopSet&) const;
     cb::Params currentParams() const;
     juce::ValueTree captureState (bool includeAudio);
