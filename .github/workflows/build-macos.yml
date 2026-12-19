@@ -23,7 +23,7 @@ jobs:
           cmake -S source -B build -G Xcode
           -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
           -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13
-          -DVOXBLOOM_BUILD_TESTS=ON
+          -DBEATBLOOM_BUILD_TESTS=ON
 
       - name: Build AU, VST3, desktop app and tests
         run: cmake --build build --config Release --parallel 4 -- -quiet
@@ -31,12 +31,12 @@ jobs:
       - name: Unit tests + UI snapshots
         run: |
           mkdir -p shots
-          ./build/VoxBloomTests_artefacts/Release/VoxBloomTests shots
+          ./build/BeatBloomTests_artefacts/Release/BeatBloomTests shots
 
       - name: Ad-hoc sign bundles
         run: |
-          ART=build/VoxBloom_artefacts/Release
-          for b in "$ART/AU/VoxBloom.component" "$ART/VST3/VoxBloom.vst3" "$ART/Standalone/VoxBloom.app"; do
+          ART=build/BeatBloom_artefacts/Release
+          for b in "$ART/AU/BeatBloom.component" "$ART/VST3/BeatBloom.vst3" "$ART/Standalone/BeatBloom.app"; do
             codesign --force --deep --sign - "$b"
             lipo -info "$(find "$b/Contents/MacOS" -type f | head -1)"
           done
@@ -44,35 +44,35 @@ jobs:
       - name: Validate AU (auval)
         run: |
           mkdir -p ~/Library/Audio/Plug-Ins/Components
-          cp -R build/VoxBloom_artefacts/Release/AU/VoxBloom.component ~/Library/Audio/Plug-Ins/Components/
+          cp -R build/BeatBloom_artefacts/Release/AU/BeatBloom.component ~/Library/Audio/Plug-Ins/Components/
           killall -9 AudioComponentRegistrar || true
           sleep 3
-          auval -a | grep -i Vxbm
-          auval -strict -v aufx Vxbm Hwlz
+          auval -a | grep -i Btbm
+          auval -strict -v aufx Btbm Hwlz
 
       - name: Validate VST3 + AU (pluginval)
         run: |
           curl -sSL -o pv.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip
           unzip -q pv.zip
           PV=pluginval.app/Contents/MacOS/pluginval
-          $PV --strictness-level 10 --validate-in-process --skip-gui-tests --validate build/VoxBloom_artefacts/Release/VST3/VoxBloom.vst3
-          $PV --strictness-level 10 --validate-in-process --skip-gui-tests --validate ~/Library/Audio/Plug-Ins/Components/VoxBloom.component
+          $PV --strictness-level 10 --validate-in-process --skip-gui-tests --validate build/BeatBloom_artefacts/Release/VST3/BeatBloom.vst3
+          $PV --strictness-level 10 --validate-in-process --skip-gui-tests --validate ~/Library/Audio/Plug-Ins/Components/BeatBloom.component
 
       - name: Package (.pkg installer + zipped bundles)
         run: |
-          ART=build/VoxBloom_artefacts/Release
+          ART=build/BeatBloom_artefacts/Release
           source/installer/macos/build_pkg.sh "$ART" "$VERSION" dist
           mkdir -p bundles
-          ditto "$ART/AU/VoxBloom.component" bundles/VoxBloom.component
-          ditto "$ART/VST3/VoxBloom.vst3" bundles/VoxBloom.vst3
-          ditto "$ART/Standalone/VoxBloom.app" bundles/VoxBloom.app
-          ditto -c -k --sequesterRsrc bundles "dist/VoxBloom-$VERSION-macOS-bundles.zip"
-          cp docs/VoxBloom_Manual.pdf dist/
+          ditto "$ART/AU/BeatBloom.component" bundles/BeatBloom.component
+          ditto "$ART/VST3/BeatBloom.vst3" bundles/BeatBloom.vst3
+          ditto "$ART/Standalone/BeatBloom.app" bundles/BeatBloom.app
+          ditto -c -k --sequesterRsrc bundles "dist/BeatBloom-$VERSION-macOS-bundles.zip"
+          cp docs/BeatBloom_Manual.pdf dist/
           ls -la dist
 
       - uses: actions/upload-artifact@v4
         with:
-          name: VoxBloom-${{ env.VERSION }}-macOS
+          name: BeatBloom-${{ env.VERSION }}-macOS
           path: dist/*
 
       - uses: actions/upload-artifact@v4
@@ -85,12 +85,12 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ env.VERSION }}
-          name: VoxBloom ${{ env.VERSION }}
+          name: BeatBloom ${{ env.VERSION }}
           body: |
-            VoxBloom vocal-chain plug-in for macOS (Universal: Apple Silicon + Intel, macOS 10.13+).
-            - **VoxBloom-${{ env.VERSION }}-macOS.pkg**: installer (AU + VST3 + desktop app)
-            - **VoxBloom-${{ env.VERSION }}-macOS-bundles.zip**: raw bundles for manual install
-            - **VoxBloom_Manual.pdf**: user manual
+            BeatBloom beat-chain plug-in for macOS (Universal: Apple Silicon + Intel, macOS 10.13+).
+            - **BeatBloom-${{ env.VERSION }}-macOS.pkg**: installer (AU + VST3 + desktop app)
+            - **BeatBloom-${{ env.VERSION }}-macOS-bundles.zip**: raw bundles for manual install
+            - **BeatBloom_Manual.pdf**: user manual
             Unsigned build: right-click the .pkg > Open (or System Settings > Privacy & Security > Open Anyway).
           files: dist/*
           make_latest: true

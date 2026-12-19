@@ -1,4 +1,4 @@
-// VoxBloom - DSP building blocks (original implementation)
+// BeatBloom - DSP building blocks (original implementation)
 #pragma once
 #include <cmath>
 #include <vector>
@@ -112,11 +112,11 @@ struct Compressor
 
     void configure (double fs, float amount01, int mode)
     {
-        // mode 0 Push (fast, bright), 1 Spank (punchy), 2 Roll (smooth, slow)
-        static const float att[] = { 1.0f, 6.0f, 18.0f };
-        static const float rel[] = { 70.0f, 140.0f, 320.0f };
-        static const float kn[]  = { 4.0f, 6.0f, 12.0f };
-        static const float rmax[] = { 6.0f, 8.0f, 4.0f };
+        // mode 0 Glue (bus glue), 1 Smash (fast, heavy), 2 Pump (slow release, breathing)
+        static const float att[]  = { 10.0f, 0.5f, 2.0f };
+        static const float rel[]  = { 160.0f, 50.0f, 300.0f };
+        static const float kn[]   = { 8.0f, 3.0f, 4.0f };
+        static const float rmax[] = { 4.0f, 12.0f, 8.0f };
         attC = envCoeff (fs, att[mode]);
         relC = envCoeff (fs, rel[mode]);
         knee = kn[mode];
@@ -143,4 +143,52 @@ struct Compressor
         return dbToGain (grDb) * makeup;
     }
 };
+// Envelope-difference transient shaper: + boosts attacks, - cuts sustain
+struct TransientShaper
+{
+    float fast = 0, slow = 0, fA = 0, fR = 0, sA = 0, sR = 0, lastDb = 0;
+
+    void prepare (double fs)
+    {
+        fA = envCoeff (fs, 0.3); fR = envCoeff (fs, 35.0);
+        sA = envCoeff (fs, 20.0); sR = envCoeff (fs, 450.0);
+        reset();
+    }
+    void reset() { fast = slow = 0; lastDb = 0; }
+
+    // amount -1..1, returns linear gain
+    inline float computeGain (float detector, float amount) noexcept
+    {
+        const float a = std::abs (detector);
+        fast = a > fast ? fA * fast + (1 - fA) * a : fR * fast + (1 - fR) * a;
+        slow = a > slow ? sA * slow + (1 - sA) * a : sR * slow + (1 - sR) * a;
+        if (amount == 0.0f) { lastDb = 0; return 1.0f; }
+        const float diff = gainToDb (fast + 1.0e-6f) - gainToDb (slow + 1.0e-6f);
+        float g = amount > 0 ? amount * 0.9f * std::max (0.0f, diff)
+                             : amount * 2.4f * std::max (0.0f, -diff);
+        g = std::clamp (g, -24.0f, 15.0f);
+        lastDb = g;
+        return dbToGain (g);
+    }
+};
+
+// Saturation curves (mode 0 Tape, 1 Tube, 2 Crunch); drive >= 1
+inline float shape (float u, int mode) noexcept
+{
+    switch (mode)
+    {
+        case 0:  return std::tanh (u);
+        case 1:  return u >= 0 ? 1.0f - std::exp (-u) : -(1.0f - std::exp (1.25f * u)) / 1.25f;
+        default: { const float c = std::clamp (u, -1.5f, 1.5f); return c - c * c * c / 6.75f; }
+    }
+}
+
+// Soft clipper with a knee starting at 70% of the ceiling
+inline float softClip (float x, float ceiling) noexcept
+{
+    const float t = 0.7f * ceiling, a = std::abs (x);
+    if (a <= t) return x;
+    const float y = t + (ceiling - t) * std::tanh ((a - t) / (ceiling - t));
+    return x < 0 ? -y : y;
+}
 } // namespace vb

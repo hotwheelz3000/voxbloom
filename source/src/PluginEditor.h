@@ -1,4 +1,4 @@
-// VoxBloom - editor
+// BeatBloom - editor
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "PluginProcessor.h"
@@ -39,7 +39,7 @@ private:
 class EditorContent : public juce::Component
 {
 public:
-    explicit EditorContent (VoxBloomProcessor&);
+    explicit EditorContent (BeatBloomProcessor&);
     void paint (juce::Graphics&) override;
     void resized() override;
     void refreshPresetBox();
@@ -51,22 +51,24 @@ private:
     void onPresetChosen();
     void stepPreset (int delta);
 
-    VoxBloomProcessor& proc;
+    BeatBloomProcessor& proc;
     juce::OwnedArray<FaderColumn> faders;
     juce::Array<Group> groups;
     Meter inMeter { "IN", vbui::Pal::output, false }, outMeter { "OUT", vbui::Pal::output, false };
-    Meter grMeter { "GR", vbui::Pal::dynamics, true }, deMeter { "DS", vbui::Pal::dynamics, true };
+    Meter grMeter { "GR", vbui::Pal::dynamics, true }, clMeter { "CLIP", vbui::Pal::output, true };
+    juce::TextButton clipBtn { "CLIP" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> clipAtt;
     juce::ComboBox presetBox;
     juce::TextButton prevBtn { "<" }, nextBtn { ">" }, saveBtn { "Save" }, aBtn { "A" }, bBtn { "B" }, copyBtn { "A>B" };
     juce::Array<juce::File> userPresetFiles;
     juce::String shownPresetName;
 };
 
-class VoxBloomEditor : public juce::AudioProcessorEditor, private juce::Timer
+class BeatBloomEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
-    explicit VoxBloomEditor (VoxBloomProcessor&);
-    ~VoxBloomEditor() override;
+    explicit BeatBloomEditor (BeatBloomProcessor&);
+    ~BeatBloomEditor() override;
     void paint (juce::Graphics&) override {}
     void resized() override;
 
@@ -74,10 +76,10 @@ public:
 
 private:
     void timerCallback() override;
-    VoxBloomProcessor& proc;
+    BeatBloomProcessor& proc;
     vbui::LookAndFeel lnf;
     EditorContent content;
     juce::TooltipWindow tooltips { this, 500 };
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (VoxBloomEditor)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BeatBloomEditor)
 };

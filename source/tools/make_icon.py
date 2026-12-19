@@ -21,12 +21,16 @@ def icon(size, path):
         lg = cairo.LinearGradient(0,-380*k,0,0); r_,g_,b_=cols[i]
         lg.add_color_stop_rgba(0,min(1,r_+.25),min(1,g_+.25),min(1,b_+.25),.95); lg.add_color_stop_rgba(1,r_*.7,g_*.7,b_*.7,.85)
         c.set_source(lg); c.fill(); c.restore()
-    # centre: waveform disc
-    c.arc(cx,cy,118*k,0,2*math.pi); c.set_source_rgb(.97,.95,1); c.fill()
-    c.set_line_width(16*k); c.set_line_cap(cairo.LINE_CAP_ROUND); c.set_source_rgb(.11,.06,.25)
-    for j,h in enumerate([40,85,120,85,40]):
-        x=cx+(j-2)*40*k; c.move_to(x,cy-h*k/2); c.line_to(x,cy+h*k/2); c.stroke()
+    # centre: disc with a 2x2 drum-pad grid
+    c.arc(cx,cy,138*k,0,2*math.pi); c.set_source_rgb(.97,.95,1); c.fill()
+    pad, gap, rr = 74*k, 16*k, 15*k
+    for (ix,iy,col) in [(-1,-1,(.11,.06,.25)),(0,-1,(1,.24,.65)),(-1,0,(.24,.85,1)),(0,0,(.11,.06,.25))]:
+        x = cx + ix*(pad+gap/2) + (gap/2 if ix==0 else 0); y = cy + iy*(pad+gap/2) + (gap/2 if iy==0 else 0)
+        c.new_sub_path()
+        for (ax,ay,a0) in [(x+pad-rr,y+rr,-90),(x+pad-rr,y+pad-rr,0),(x+rr,y+pad-rr,90),(x+rr,y+rr,180)]:
+            c.arc(ax,ay,rr,math.radians(a0),math.radians(a0+90))
+        c.close_path(); c.set_source_rgb(*col); c.fill()
     c.restore()
     s.write_to_png(path)
 for sz in (1024,512,256,128,64,32,16):
-    icon(sz, os.path.join(out, f"VoxBloom_{sz}.png"))
+    icon(sz, os.path.join(out, f"BeatBloom_{sz}.png"))

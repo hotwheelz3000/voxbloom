@@ -1,4 +1,4 @@
-// VoxBloom - custom look and feel
+// BeatBloom - custom look and feel
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
 

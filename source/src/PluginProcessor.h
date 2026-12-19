@@ -1,4 +1,4 @@
-// VoxBloom - audio processor
+// BeatBloom - audio processor
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_basics/juce_audio_basics.h>
@@ -8,29 +8,31 @@
 
 namespace ParamID
 {
-    static constexpr const char* bass       = "bass";
-    static constexpr const char* bassMode   = "bassMode";
-    static constexpr const char* treble     = "treble";
-    static constexpr const char* trebleMode = "trebleMode";
-    static constexpr const char* compress   = "compress";
-    static constexpr const char* compMode   = "compMode";
-    static constexpr const char* deess      = "deess";
-    static constexpr const char* doubler    = "doubler";
-    static constexpr const char* dblMode    = "dblMode";
-    static constexpr const char* reverb     = "reverb";
-    static constexpr const char* reverbType = "reverbType";
-    static constexpr const char* delay      = "delay";
-    static constexpr const char* delayType  = "delayType";
-    static constexpr const char* input      = "input";
-    static constexpr const char* mix        = "mix";
-    static constexpr const char* output     = "output";
+    static constexpr const char* low       = "low";
+    static constexpr const char* lowMode   = "lowMode";
+    static constexpr const char* high      = "high";
+    static constexpr const char* highMode  = "highMode";
+    static constexpr const char* compress  = "compress";
+    static constexpr const char* compMode  = "compMode";
+    static constexpr const char* transient = "transient";
+    static constexpr const char* saturate  = "saturate";
+    static constexpr const char* satMode   = "satMode";
+    static constexpr const char* width     = "width";
+    static constexpr const char* room      = "room";
+    static constexpr const char* roomType  = "roomType";
+    static constexpr const char* input     = "input";
+    static constexpr const char* mix       = "mix";
+    static constexpr const char* output    = "output";
+    static constexpr const char* clip      = "clip";
 }
 
-class VoxBloomProcessor : public juce::AudioProcessor
+class BeatBloomProcessor : public juce::AudioProcessor
 {
 public:
-    VoxBloomProcessor();
-    ~VoxBloomProcessor() override = default;
+    static constexpr int numParams = 16;
+
+    BeatBloomProcessor();
+    ~BeatBloomProcessor() override = default;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -41,11 +43,11 @@ public:
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
 
-    const juce::String getName() const override { return "VoxBloom"; }
+    const juce::String getName() const override { return "BeatBloom"; }
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 4.0; }
+    double getTailLengthSeconds() const override { return 3.0; }
 
     int getNumPrograms() override { return vb::numFactoryPresets; }
     int getCurrentProgram() override { return currentProgram; }
@@ -73,7 +75,7 @@ public:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
     // metering (read by UI)
-    std::atomic<float> inLevel { 0.0f }, outLevel { 0.0f }, compGrDb { 0.0f }, deessGrDb { 0.0f };
+    std::atomic<float> inLevel { 0.0f }, outLevel { 0.0f }, compGrDb { 0.0f }, clipGrDb { 0.0f };
 
     // editor size persistence
     int editorWidth = 1000, editorHeight = 600;
@@ -86,23 +88,18 @@ private:
     juce::ValueTree abStore[2];
 
     double fs = 44100.0;
-    std::atomic<float>* p[16] {};
+    std::atomic<float>* p[numParams] {};
 
     // DSP state
-    vb::Biquad bassF[2], trebF[2], deessShelf[2], deessSC, revHP[2], dlyLP[2], dlyHP[2], dblHP[2];
+    vb::Biquad lowF[2], highF[2], scHP, sideHP1, sideHP2, roomHP[2], dcBlock[2];
     vb::Compressor comp;
-    float deessEnv = 0, deessAtt = 0, deessRel = 0, deessAppliedDb = 0;
-    int deessCounter = 0;
-    vb::DelayLine dblLine[2], dlyLine[2];
-    double dblPhase[2] { 0.0, 0.37 };
+    vb::TransientShaper trans;
     juce::Reverb reverbUnit;
     juce::AudioBuffer<float> work, revBuf, dryBuf;
-    juce::SmoothedValue<float> inG, outG, mixS, revLvl, dlyLvl, dblLvl;
-    juce::SmoothedValue<float> bassDb, trebDb;
-    float lastBassDb = 1000, lastTrebDb = 1000;
-    int lastBassMode = -1, lastTrebMode = -1, lastCompMode = -1, lastRevType = -1;
-    float lastComp = -1;
-    float dlySmoothSamples = 0;
+    juce::SmoothedValue<float> inG, outG, mixS, roomLvl, widthS, transS, satS;
+    juce::SmoothedValue<float> lowDb, highDb;
+    float lastLowDb = 1000, lastHighDb = 1000, lastComp = -1;
+    int lastLowMode = -1, lastHighMode = -1, lastCompMode = -1, lastRoomType = -1;
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (VoxBloomProcessor)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BeatBloomProcessor)
 };

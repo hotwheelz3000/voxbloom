@@ -1,15 +1,15 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(VoxBloom VERSION 1.0.0 LANGUAGES C CXX)
+project(BeatBloom VERSION 1.0.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-option(VOXBLOOM_BUILD_TESTS "Build the headless test runner" OFF)
-set(VOXBLOOM_JUCE_PATH "" CACHE PATH "Path to a local JUCE checkout (leave empty to download JUCE 8.0.4)")
+option(BEATBLOOM_BUILD_TESTS "Build the headless test runner" OFF)
+set(BEATBLOOM_JUCE_PATH "" CACHE PATH "Path to a local JUCE checkout (leave empty to download JUCE 8.0.4)")
 
-if(VOXBLOOM_JUCE_PATH)
-    add_subdirectory(${VOXBLOOM_JUCE_PATH} ${CMAKE_BINARY_DIR}/JUCE)
+if(BEATBLOOM_JUCE_PATH)
+    add_subdirectory(${BEATBLOOM_JUCE_PATH} ${CMAKE_BINARY_DIR}/JUCE)
 else()
     include(FetchContent)
     FetchContent_Declare(JUCE
@@ -25,16 +25,16 @@ else()
     set(VB_FORMATS VST3 Standalone)
 endif()
 
-juce_add_plugin(VoxBloom
-    PRODUCT_NAME "VoxBloom"
+juce_add_plugin(BeatBloom
+    PRODUCT_NAME "BeatBloom"
     COMPANY_NAME "Hotwheelz Audio"
     COMPANY_WEBSITE "https://github.com/hotwheelz3000/voxbloom"
-    BUNDLE_ID com.hotwheelzaudio.voxbloom
+    BUNDLE_ID com.hotwheelzaudio.beatbloom
     VERSION ${PROJECT_VERSION}
-    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/../assets/icons/VoxBloom_1024.png"
-    ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/../assets/icons/VoxBloom_512.png"
+    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/../assets/icons/BeatBloom_1024.png"
+    ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/../assets/icons/BeatBloom_512.png"
     PLUGIN_MANUFACTURER_CODE Hwlz
-    PLUGIN_CODE Vxbm
+    PLUGIN_CODE Btbm
     FORMATS ${VB_FORMATS}
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
@@ -42,16 +42,16 @@ juce_add_plugin(VoxBloom
     IS_MIDI_EFFECT FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
     COPY_PLUGIN_AFTER_BUILD FALSE
-    VST3_CATEGORIES Fx Dynamics Reverb
+    VST3_CATEGORIES Fx Dynamics Distortion
     AU_MAIN_TYPE kAudioUnitType_Effect
     MICROPHONE_PERMISSION_ENABLED TRUE
-    MICROPHONE_PERMISSION_TEXT "VoxBloom's desktop app processes your microphone input in real time.")
+    MICROPHONE_PERMISSION_TEXT "BeatBloom's desktop app processes live audio input (drum machine, sampler, mic) in real time.")
 
 set(VB_SOURCES
     src/PluginProcessor.cpp
     src/PluginEditor.cpp)
 
-target_sources(VoxBloom PRIVATE ${VB_SOURCES})
+target_sources(BeatBloom PRIVATE ${VB_SOURCES})
 
 set(VB_DEFS
     JUCE_WEB_BROWSER=0
@@ -60,9 +60,9 @@ set(VB_DEFS
     JUCE_DISPLAY_SPLASH_SCREEN=0
     JUCE_REPORT_APP_USAGE=0)
 
-target_compile_definitions(VoxBloom PUBLIC ${VB_DEFS})
+target_compile_definitions(BeatBloom PUBLIC ${VB_DEFS})
 
-target_link_libraries(VoxBloom
+target_link_libraries(BeatBloom
     PRIVATE
         juce::juce_audio_utils
         juce::juce_dsp
@@ -71,11 +71,11 @@ target_link_libraries(VoxBloom
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
 
-if(VOXBLOOM_BUILD_TESTS)
-    juce_add_console_app(VoxBloomTests PRODUCT_NAME "VoxBloomTests")
-    target_sources(VoxBloomTests PRIVATE tests/VoxBloomTests.cpp ${VB_SOURCES})
-    target_compile_definitions(VoxBloomTests PRIVATE ${VB_DEFS} VOXBLOOM_TEST_BUILD=1)
-    target_link_libraries(VoxBloomTests
+if(BEATBLOOM_BUILD_TESTS)
+    juce_add_console_app(BeatBloomTests PRODUCT_NAME "BeatBloomTests")
+    target_sources(BeatBloomTests PRIVATE tests/BeatBloomTests.cpp ${VB_SOURCES})
+    target_compile_definitions(BeatBloomTests PRIVATE ${VB_DEFS} BEATBLOOM_TEST_BUILD=1)
+    target_link_libraries(BeatBloomTests
         PRIVATE juce::juce_audio_utils juce::juce_dsp
         PUBLIC juce::juce_recommended_config_flags)
 endif()

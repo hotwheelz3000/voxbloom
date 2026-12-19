@@ -1,4 +1,4 @@
-// VoxBloom - editor implementation
+// BeatBloom - editor implementation
 #include "PluginEditor.h"
 
 using namespace vbui;
@@ -47,7 +47,7 @@ void FaderColumn::resized()
 void FaderColumn::paint (juce::Graphics& g)
 {
     g.setColour (Pal::text);
-    g.setFont (font (14.0f));
+    g.setFont (font (13.5f));
     g.drawText (name.toUpperCase(), getLocalBounds().removeFromTop (22), juce::Justification::centred);
 }
 
@@ -86,51 +86,56 @@ void Meter::paint (juce::Graphics& g)
 }
 
 // ============================================================ EditorContent
-EditorContent::EditorContent (VoxBloomProcessor& p) : proc (p)
+EditorContent::EditorContent (BeatBloomProcessor& p) : proc (p)
 {
     auto& s = proc.apvts;
     using namespace ParamID;
 
-    groups.add ({ "TONE",     Pal::tone,     2.0f, {} });
-    groups.add ({ "DYNAMICS", Pal::dynamics, 2.6f, {} });
-    groups.add ({ "WIDTH",    Pal::width,    1.1f, {} });
-    groups.add ({ "SPACE",    Pal::space,    2.0f, {} });
-    groups.add ({ "OUTPUT",   Pal::output,   3.5f, {} });
+    groups.add ({ "TONE",   Pal::tone,     2.0f, {} });
+    groups.add ({ "PUNCH",  Pal::dynamics, 2.75f, {} });
+    groups.add ({ "COLOR",  Pal::width,    1.1f, {} });
+    groups.add ({ "SPACE",  Pal::space,    2.0f, {} });
+    groups.add ({ "OUTPUT", Pal::output,   3.4f, {} });
 
     auto add = [&] (const char* id, const char* title, juce::Colour c, const char* tip, bool bip, const char* modeId = "", const char* modeTip = "")
     { addAndMakeVisible (faders.add (new FaderColumn (s, id, title, c, tip, bip, modeId, modeTip))); };
 
-    add (bass, "Bass", Pal::tone,
-         "Low-end shelf. Pull down to clear mud and proximity boom, push up for warmth and chest.",
-         true, bassMode, "Shelf corner: Low 80 Hz (rumble/boom), Mid 160 Hz (body), High 320 Hz (boxiness/mud).");
-    add (treble, "Treble", Pal::tone,
-         "High-end shelf. Push up for clarity and air, pull down to tame harshness.",
-         true, trebleMode, "Shelf corner: Bite 3 kHz (presence), Air 8 kHz (sheen), Silk 12 kHz (breathy top).");
+    add (low, "Low", Pal::tone,
+         "Low-end shelf for kick and 808 weight. Push up for boom, pull down to clean up a muddy loop.",
+         true, lowMode, "Shelf corner: 50 Hz (sub), 80 Hz (kick body), 120 Hz (low punch / bass thump).");
+    add (high, "High", Pal::tone,
+         "High-end shelf. Push up for crisp snares and hats, pull down for a darker, dustier beat.",
+         true, highMode, "Shelf corner: Snap 4k (snare crack), Air 8k (hat sparkle), Sheen 12k (top sheen).");
     add (compress, "Compress", Pal::dynamics,
-         "One-knob compressor. Higher = lower threshold, higher ratio and auto make-up gain, so the vocal sits forward and steady.",
-         false, compMode, "Character: Push (fast, aggressive), Spank (punchy, medium), Roll (slow, smooth leveling).");
-    add (deess, "De-Ess", Pal::dynamics,
-         "Tames harsh S, T and SH sounds by dipping only the top band when sibilance spikes.", false);
-    add (doubler, "Doubler", Pal::width,
-         "Adds two subtly detuned, delayed voices panned left and right for a wider, thicker vocal. Low end stays mono.",
-         false, dblMode, "Tight = close, natural double. Wide = bigger, more obvious spread.");
-    add (reverb, "Reverb", Pal::space,
-         "Reverb send level. The verb is high-passed so it never muddies the low end.",
-         false, reverbType, "Room = short and natural, Plate = bright and smooth, Hall = long and lush.");
-    add (delay, "Delay", Pal::space,
-         "Echo send level. Note values follow your DAW tempo (120 BPM in the desktop app).",
-         false, delayType, "Slap = 95 ms single slapback, 1/8 and Dotted 1/8 ping-pong left/right, 1/4 = straight repeats.");
+         "One-knob bus compressor. Higher = lower threshold, higher ratio and auto make-up, so the beat hits harder and sits together.",
+         false, compMode, "Glue (smooth bus glue, ignores the sub), Smash (fast and heavy), Pump (slow release that breathes with the kick).");
+    add (transient, "Transient", Pal::dynamics,
+         "Transient shaper. Up = more attack and knock on every hit. Down = less sustain for a tighter, drier beat.", true);
+    add (saturate, "Saturate", Pal::width,
+         "Adds harmonics and loudness so drums cut through on small speakers.",
+         false, satMode, "Tape (warm, rounded), Tube (rich, asymmetric), Crunch (gritty, aggressive).");
+    add (width, "Width", Pal::space,
+         "Stereo width. 100% is unchanged, 0% is mono, above 100% widens the top while keeping the low end mono.", true);
+    add (room, "Room", Pal::space,
+         "Drum room send. High-passed at 300 Hz so the kick and 808 stay dry and tight.",
+         false, roomType, "Room (short, natural), Plate (bright, smooth), Hall (big and long).");
     add (input, "Input", Pal::output,
-         "Input gain (sensitivity). Drive more level into the chain for more compression and de-essing.", true);
+         "Input gain. Drive more level into the chain for more compression and saturation.", true);
     add (mix, "Mix", Pal::output,
-         "Blend between the untouched signal (0%) and the full VoxBloom chain (100%). Great for parallel processing.", false);
+         "Blend between the untouched beat (0%) and the full BeatBloom chain (100%). Lower it for parallel smash.", false);
     add (output, "Output", Pal::output, "Final output level. Use it to level-match when comparing with bypass.", true);
 
     inMeter.setTooltip ("Input level after the Input fader (dBFS).");
     outMeter.setTooltip ("Output level (dBFS). Keep peaks out of the red.");
     grMeter.setTooltip ("Compressor gain reduction (0 to -18 dB).");
-    deMeter.setTooltip ("De-esser gain reduction on the top band (0 to -18 dB).");
-    for (auto* m : { &inMeter, &outMeter, &grMeter, &deMeter }) addAndMakeVisible (m);
+    clMeter.setTooltip ("How hard the soft clipper is working (0 to -18 dB). Only active when CLIP is on.");
+    for (auto* m : { &inMeter, &outMeter, &grMeter, &clMeter }) addAndMakeVisible (m);
+
+    clipBtn.setClickingTogglesState (true);
+    clipBtn.getProperties().set ("accent", (juce::int64) Pal::output.getARGB());
+    clipBtn.setTooltip ("Soft clipper on the output. Rounds off peaks just below 0 dBFS for extra loudness without harsh overs.");
+    addAndMakeVisible (clipBtn);
+    clipAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (s, clip, clipBtn);
 
     // preset bar
     presetBox.setTooltip ("Factory and user presets. Your saved presets appear under USER.");
@@ -156,7 +161,7 @@ EditorContent::EditorContent (VoxBloomProcessor& p) : proc (p)
     for (auto* b : { &prevBtn, &nextBtn, &saveBtn, &aBtn, &bBtn, &copyBtn }) addAndMakeVisible (b);
 
     refreshPresetBox();
-    setSize (VoxBloomEditor::baseW, VoxBloomEditor::baseH);
+    setSize (BeatBloomEditor::baseW, BeatBloomEditor::baseH);
 }
 
 void EditorContent::refreshPresetBox()
@@ -199,7 +204,7 @@ void EditorContent::stepPreset (int delta)
 
 void EditorContent::savePresetDialog()
 {
-    auto* w = new juce::AlertWindow ("Save Preset", "Name your VoxBloom preset:", juce::MessageBoxIconType::NoIcon, this);
+    auto* w = new juce::AlertWindow ("Save Preset", "Name your BeatBloom preset:", juce::MessageBoxIconType::NoIcon, this);
     w->addTextEditor ("name", proc.currentPresetName);
     w->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
     w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
@@ -209,7 +214,7 @@ void EditorContent::savePresetDialog()
         if (safe == nullptr || result != 1) return;
         const auto name = w->getTextEditorContents ("name");
         if (safe->proc.saveUserPreset (name)) safe->refreshPresetBox();
-        else juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "VoxBloom", "Couldn't save that preset.");
+        else juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "BeatBloom", "Couldn't save that preset.");
     }), true);
 }
 
@@ -218,7 +223,7 @@ void EditorContent::updateMeters()
     inMeter.setValue (vb::gainToDb (proc.inLevel.load()));
     outMeter.setValue (vb::gainToDb (proc.outLevel.load()));
     grMeter.setValue (proc.compGrDb.load());
-    deMeter.setValue (proc.deessGrDb.load());
+    clMeter.setValue (proc.clipGrDb.load());
     if (proc.currentPresetName != shownPresetName)
     {
         shownPresetName = proc.currentPresetName;
@@ -261,15 +266,15 @@ void EditorContent::paint (juce::Graphics& g)
 
         g.setFont (font (34.0f));
         g.setColour (Pal::text);
-        g.drawText ("Vox", 76, 16, 70, 46, Justification::centredLeft);
+        g.drawText ("Beat", 76, 16, 90, 46, Justification::centredLeft);
         GlyphArrangement ga;
-        ga.addLineOfText (font (34.0f), "Bloom", 135.0f, 52.0f);
+        ga.addLineOfText (font (34.0f), "Bloom", 147.0f, 52.0f);
         Path wp; ga.createPath (wp);
-        g.setGradientFill (ColourGradient (Pal::dynamics, 135, 20, Pal::space, 240, 60, false));
+        g.setGradientFill (ColourGradient (Pal::dynamics, 147, 20, Pal::space, 252, 60, false));
         g.fillPath (wp);
         g.setColour (Pal::dimText);
         g.setFont (font (11.0f, false));
-        g.drawText ("VOCAL CHAIN", 78, 58, 160, 14, Justification::centredLeft);
+        g.drawText ("BEAT CHAIN", 78, 58, 160, 14, Justification::centredLeft);
     }
 
     // group panels
@@ -322,18 +327,19 @@ void EditorContent::resized()
 
     auto inner = [&] (int gi) { return groups.getReference (gi).bounds.reduced (8, 0).withTrimmedTop (44).withTrimmedBottom (10); };
     place (inner (0), { faders[0], faders[1] }, { 1, 1 });
-    place (inner (1), { faders[2], faders[3], &grMeter, &deMeter }, { 1, 1, 0.32f, 0.32f });
+    place (inner (1), { faders[2], faders[3], &grMeter }, { 1, 1, 0.35f });
     place (inner (2), { faders[4] }, { 1 });
     place (inner (3), { faders[5], faders[6] }, { 1, 1 });
-    place (inner (4), { faders[7], faders[8], faders[9], &inMeter, &outMeter }, { 1, 1, 1, 0.34f, 0.34f });
+    place (inner (4), { faders[7], faders[8], faders[9], &clMeter, &inMeter, &outMeter }, { 1, 1, 1, 0.34f, 0.3f, 0.34f });
+    { auto gb = groups.getReference (4).bounds; clipBtn.setBounds (gb.getRight() - 78, gb.getY() + 7, 64, 22); }
 
     // meters: align to fader track area
-    for (auto* m : { &grMeter, &deMeter, &inMeter, &outMeter })
+    for (auto* m : { &grMeter, &clMeter, &inMeter, &outMeter })
         m->setBounds (m->getBounds().withTrimmedTop (54).withTrimmedBottom (14));
 }
 
 // ============================================================ Editor
-VoxBloomEditor::VoxBloomEditor (VoxBloomProcessor& p) : AudioProcessorEditor (&p), proc (p), content (p)
+BeatBloomEditor::BeatBloomEditor (BeatBloomProcessor& p) : AudioProcessorEditor (&p), proc (p), content (p)
 {
     const int initialW = juce::jlimit (700, 2000, proc.editorWidth); // read before resize callbacks overwrite it
     setLookAndFeel (&lnf);
@@ -345,13 +351,13 @@ VoxBloomEditor::VoxBloomEditor (VoxBloomProcessor& p) : AudioProcessorEditor (&p
     startTimerHz (30);
 }
 
-VoxBloomEditor::~VoxBloomEditor()
+BeatBloomEditor::~BeatBloomEditor()
 {
     stopTimer();
     setLookAndFeel (nullptr);
 }
 
-void VoxBloomEditor::resized()
+void BeatBloomEditor::resized()
 {
     const float scale = (float) getWidth() / (float) baseW;
     content.setBounds (0, 0, baseW, baseH);
@@ -360,4 +366,4 @@ void VoxBloomEditor::resized()
     proc.editorHeight = getHeight();
 }
 
-void VoxBloomEditor::timerCallback() { content.updateMeters(); }
+void BeatBloomEditor::timerCallback() { content.updateMeters(); }
