@@ -39,3 +39,22 @@ python3 source/tools/make_manual.py . docs/BeatBloom_UI.png
 ```
 
 BeatBloom is an original design. It isn't affiliated with or endorsed by any other plug-in maker.
+
+# ChopBloom
+
+A sample slicer instrument for macOS (AU, VST3 + desktop app) by Hotwheelz Audio, built in the same repo and installer pipeline as BeatBloom.
+
+![ChopBloom](docs/ChopBloom_UI.png)
+
+- **Up to 4 loops.** Drop WAV, AIFF, FLAC or MP3 files on the window, or pick one of 12 built-in loops (synthesized in code). Loops are capped at 60 seconds.
+- **Slicing:** Transient (cuts at hits), Loudness (cuts where the sound swells back up), Grid (1/4 to 1/32 of the detected tempo) or Equal (2 to 64 slices). Drag markers to move them, double-click to add one, right-click to remove one. Changing a slicing setting redoes every loop's markers.
+- **Tempo and key.** The tempo comes from a number followed by "bpm" in the file name, otherwise from the loop's length. **Key Match** shifts loops 2 to 4 to the key of the first loop that has one; drum loops are left alone. Slices are triggered on the DAW's grid, so loops at different tempos stay in time without time-stretching.
+- **Sequencer:** 8, 16 or 32 steps. **Shuffle** rearranges the slices into a new rhythm and leaves locked steps alone. Per step: slice, on/off, lock, reverse, ratchet (1 to 4 hits), repitch (±12 semitones), fade, bus (Dry, Crush, Space) and **Split slice**.
+- **Feel:** Chance, Nudge, Random Pitch (octave, fourth or fifth jumps), Tighten and Swing. Random choices are seeded, so a pattern plays the same way every time.
+- **Two effect buses:** Crush (bits, sample rate, tone, level) and Space (tempo-synced ping-pong delay into a reverb).
+- **MIDI keys:** C1 plays slice 1 of loop 1, and the following keys play the rest in order, across loops.
+- **Drag to DAW:** drag the handle onto a track to drop 1, 2, 4 or 8 bars as a 24-bit WAV, effects and tails included. A copy is kept in `~/Music/ChopBloom Renders`. **Save WAV** does the same and shows the file in Finder.
+- **Presets:** 20 factory presets plus user presets (`.cbpreset`, saved in `~/Library/Application Support/Hotwheelz Audio/ChopBloom/Presets`). Projects and user presets keep your own audio inside them (lossless FLAC), so moving or deleting the original file doesn't break them.
+- In a DAW the pattern follows the transport and tempo. In the desktop app, use **PLAY** and the tempo box.
+
+Source is in `source/chopbloom/`, tests in `source/chopbloom/tests/` (`ChopBloomTests [snapshotDir]`), the icon generator is `source/tools/make_chop_icon.py`, and `source/installer/macos/build_pkg.sh <artefacts> <version> <out> ChopBloom` builds its installer.
