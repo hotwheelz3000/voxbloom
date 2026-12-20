@@ -79,3 +79,49 @@ if(BEATBLOOM_BUILD_TESTS)
         PRIVATE juce::juce_audio_utils juce::juce_dsp
         PUBLIC juce::juce_recommended_config_flags)
 endif()
+
+# ================================================================ ChopBloom (sample slicer instrument)
+juce_add_plugin(ChopBloom
+    PRODUCT_NAME "ChopBloom"
+    COMPANY_NAME "Hotwheelz Audio"
+    COMPANY_WEBSITE "https://github.com/hotwheelz3000/voxbloom"
+    BUNDLE_ID com.hotwheelzaudio.chopbloom
+    VERSION ${PROJECT_VERSION}
+    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/../assets/icons/ChopBloom_1024.png"
+    ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/../assets/icons/ChopBloom_512.png"
+    PLUGIN_MANUFACTURER_CODE Hwlz
+    PLUGIN_CODE Chpb
+    FORMATS ${VB_FORMATS}
+    IS_SYNTH TRUE
+    NEEDS_MIDI_INPUT TRUE
+    NEEDS_MIDI_OUTPUT FALSE
+    IS_MIDI_EFFECT FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    COPY_PLUGIN_AFTER_BUILD FALSE
+    VST3_CATEGORIES Instrument Sampler
+    AU_MAIN_TYPE kAudioUnitType_MusicDevice)
+
+set(CB_SOURCES
+    chopbloom/src/Engine.cpp
+    chopbloom/src/ChopProcessor.cpp
+    chopbloom/src/ChopEditor.cpp)
+
+target_sources(ChopBloom PRIVATE ${CB_SOURCES})
+target_compile_definitions(ChopBloom PUBLIC ${VB_DEFS})
+target_link_libraries(ChopBloom
+    PRIVATE
+        juce::juce_audio_utils
+        juce::juce_gui_extra
+    PUBLIC
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_lto_flags
+        juce::juce_recommended_warning_flags)
+
+if(BEATBLOOM_BUILD_TESTS)
+    juce_add_console_app(ChopBloomTests PRODUCT_NAME "ChopBloomTests")
+    target_sources(ChopBloomTests PRIVATE chopbloom/tests/ChopBloomTests.cpp ${CB_SOURCES})
+    target_compile_definitions(ChopBloomTests PRIVATE ${VB_DEFS} CHOPBLOOM_TEST_BUILD=1 JUCE_MODAL_LOOPS_PERMITTED=1)
+    target_link_libraries(ChopBloomTests
+        PRIVATE juce::juce_audio_utils juce::juce_gui_extra
+        PUBLIC juce::juce_recommended_config_flags)
+endif()
