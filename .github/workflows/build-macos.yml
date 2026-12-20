@@ -2,7 +2,7 @@ name: Build macOS
 
 on:
   push:
-    branches: [main, chopbloom]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -25,35 +25,30 @@ jobs:
           -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13
           -DBEATBLOOM_BUILD_TESTS=ON
 
-      - name: Build BeatBloom + ChopBloom (AU, VST3, desktop apps) and tests
+      - name: Build BeatBloom (AU, VST3, desktop app) and tests
         run: cmake --build build --config Release --parallel 4 -- -quiet
 
       - name: Unit tests + UI snapshots
         run: |
           mkdir -p shots
           ./build/BeatBloomTests_artefacts/Release/BeatBloomTests shots
-          ./build/ChopBloomTests_artefacts/Release/ChopBloomTests shots
 
       - name: Ad-hoc sign bundles
         run: |
-          for P in BeatBloom ChopBloom; do
-            ART=build/${P}_artefacts/Release
-            for b in "$ART/AU/$P.component" "$ART/VST3/$P.vst3" "$ART/Standalone/$P.app"; do
-              codesign --force --deep --sign - "$b"
-              lipo -info "$(find "$b/Contents/MacOS" -type f | head -1)"
-            done
+          ART=build/BeatBloom_artefacts/Release
+          for b in "$ART/AU/BeatBloom.component" "$ART/VST3/BeatBloom.vst3" "$ART/Standalone/BeatBloom.app"; do
+            codesign --force --deep --sign - "$b"
+            lipo -info "$(find "$b/Contents/MacOS" -type f | head -1)"
           done
 
       - name: Validate AU (auval)
         run: |
           mkdir -p ~/Library/Audio/Plug-Ins/Components
           cp -R build/BeatBloom_artefacts/Release/AU/BeatBloom.component ~/Library/Audio/Plug-Ins/Components/
-          cp -R build/ChopBloom_artefacts/Release/AU/ChopBloom.component ~/Library/Audio/Plug-Ins/Components/
           killall -9 AudioComponentRegistrar || true
           sleep 3
-          auval -a | grep -iE "Btbm|Chpb"
+          auval -a | grep -iE "Btbm"
           auval -strict -v aufx Btbm Hwlz
-          auval -strict -v aumu Chpb Hwlz
 
       - name: Validate VST3 + AU (pluginval)
         run: |
@@ -62,8 +57,6 @@ jobs:
           PV=pluginval.app/Contents/MacOS/pluginval
           $PV --strictness-level 10 --validate-in-process --skip-gui-tests --validate build/BeatBloom_artefacts/Release/VST3/BeatBloom.vst3
           $PV --strictness-level 10 --validate-in-process --skip-gui-tests --validate ~/Library/Audio/Plug-Ins/Components/BeatBloom.component
-          $PV --strictness-level 10 --validate-in-process --skip-gui-tests --validate build/ChopBloom_artefacts/Release/VST3/ChopBloom.vst3
-          $PV --strictness-level 10 --validate-in-process --skip-gui-tests --validate ~/Library/Audio/Plug-Ins/Components/ChopBloom.component
 
       - name: Package (.pkg installer + zipped bundles)
         run: |
@@ -74,19 +67,12 @@ jobs:
           ditto "$ART/VST3/BeatBloom.vst3" bundles/BeatBloom.vst3
           ditto "$ART/Standalone/BeatBloom.app" bundles/BeatBloom.app
           ditto -c -k --sequesterRsrc bundles "dist/BeatBloom-$VERSION-macOS-bundles.zip"
-          CART=build/ChopBloom_artefacts/Release
-          source/installer/macos/build_pkg.sh "$CART" "$VERSION" dist ChopBloom
-          mkdir -p cbundles
-          ditto "$CART/AU/ChopBloom.component" cbundles/ChopBloom.component
-          ditto "$CART/VST3/ChopBloom.vst3" cbundles/ChopBloom.vst3
-          ditto "$CART/Standalone/ChopBloom.app" cbundles/ChopBloom.app
-          ditto -c -k --sequesterRsrc cbundles "dist/ChopBloom-$VERSION-macOS-bundles.zip"
           cp docs/BeatBloom_Manual.pdf dist/
           ls -la dist
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Hotwheelz-Audio-${{ env.VERSION }}-macOS
+          name: BeatBloom-${{ env.VERSION }}-macOS
           path: dist/*
 
       - uses: actions/upload-artifact@v4
@@ -94,35 +80,18 @@ jobs:
           name: ui-snapshots
           path: shots/*.png
 
-      - name: Publish ChopBloom test build
-        if: github.ref == 'refs/heads/chopbloom'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: chopbloom-test-${{ github.run_number }}
-          target_commitish: ${{ github.sha }}
-          name: ChopBloom test build ${{ github.run_number }}
-          prerelease: true
-          make_latest: false
-          body: |
-            ChopBloom test build from the chopbloom branch (Universal: Apple Silicon + Intel, macOS 10.13+). Unsigned.
-            Right-click the .pkg > Open (or System Settings > Privacy & Security > Open Anyway).
-          files: |
-            dist/ChopBloom-*.pkg
-            dist/ChopBloom-*-bundles.zip
-
       - name: Publish release
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ env.VERSION }}
-          name: BeatBloom + ChopBloom ${{ env.VERSION }}
+          name: BeatBloom ${{ env.VERSION }}
           body: |
-            Hotwheelz Audio plug-ins for macOS (Universal: Apple Silicon + Intel, macOS 10.13+).
+            BeatBloom for macOS (Universal: Apple Silicon + Intel, macOS 10.13+).
             - **BeatBloom-${{ env.VERSION }}-macOS.pkg**: BeatBloom beat-chain effect (AU + VST3 + desktop app)
             - **BeatBloom-${{ env.VERSION }}-macOS-bundles.zip**: raw bundles for manual install
-            - **ChopBloom-${{ env.VERSION }}-macOS.pkg**: ChopBloom sample slicer instrument (AU + VST3 + desktop app)
-            - **ChopBloom-${{ env.VERSION }}-macOS-bundles.zip**: raw bundles for manual install
             - **BeatBloom_Manual.pdf**: user manual
+            ChopBloom now has its own repo: https://github.com/hotwheelz3000/chopbloom (the ChopBloom files below are the older 1.0.0 version).
             Unsigned build: right-click the .pkg > Open (or System Settings > Privacy & Security > Open Anyway).
           files: dist/*
           make_latest: true
